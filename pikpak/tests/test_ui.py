@@ -646,3 +646,86 @@ class BrowserTests(unittest.TestCase):
             self.assertTrue(b["visible"])
             self.assertLessEqual(b["right"], b["rowRight"] + 1)
             self.assertGreaterEqual(b["top"], mob["nameBottom"] - 2)
+
+    def test_mobile_list_items_are_compact_single_row(self):
+        page = self.page
+        data_b = scan_share_tree(SampleShare(), "B")
+        data_b["tree"]["files"] = [
+            {"id": "vid_m", "name": "示例视频文件.mp4", "size": 500 * 1024 ** 2},
+        ]
+        data_b["tree"]["folders"] = [{
+            "id": "sub_m", "name": "示例目录甲",
+            "files": [{"id": "child_m", "name": "child.mp4", "size": 100 * 1024 ** 2}],
+            "folders": [],
+        }]
+        page.route(re.compile(r"/api/sessions/B(\?|$)"), lambda r: r.fulfill(json=data_b))
+        page.click('#treeWrap [data-tree-share-key="B"]')
+        page.wait_for_selector('#listWrap [data-id="sub_m"]')
+        for width, height in [(320, 568), (390, 844), (740, 360), (820, 420)]:
+            with self.subTest(width=width, height=height):
+                page.set_viewport_size({"width": width, "height": height})
+                page.wait_for_selector("#listWrap .m-item")
+                metrics = page.evaluate("""() => {
+                  const app = document.querySelector('.app');
+                  const items = Array.from(document.querySelectorAll('#listWrap .m-item')).map(row => {
+                    const rr = row.getBoundingClientRect();
+                    const ns = row.querySelector('.name-stack').getBoundingClientRect();
+                    const btns = Array.from(row.querySelectorAll('.m-actions button')).map(b => {
+                      const r = b.getBoundingClientRect();
+                      return { top: r.top, right: r.right, rowRight: rr.right };
+                    });
+                    return { h: rr.height, nameW: ns.width, btns };
+                  });
+                  return { overflow: app.scrollWidth - app.clientWidth, items };
+                }""")
+                self.assertEqual(metrics["overflow"], 0)
+                self.assertGreaterEqual(len(metrics["items"]), 2)
+                for it in metrics["items"]:
+                    self.assertLessEqual(it["h"], 64)
+                    self.assertGreaterEqual(it["nameW"], 80)
+                    first_top = it["btns"][0]["top"]
+                    for b in it["btns"]:
+                        self.assertLessEqual(b["right"], b["rowRight"] + 1)
+                        self.assertLessEqual(abs(b["top"] - first_top), 4)
+
+    def test_dblclick_enters_folder_and_previews_media_without_browser_jump(self):
+        page = self.page
+        data_b = scan_share_tree(SampleShare(), "B")
+        data_b["tree"]["files"] = [
+            {"id": "img_1", "name": "mock.png", "size": 1024},
+            {"id": "vid_1", "name": "mock.mp4", "size": 2048},
+            {"id": "doc_1", "name": "mock.txt", "size": 256},
+        ]
+        data_b["tree"]["folders"] = [{
+            "id": "sub_d", "name": "双击子目录",
+            "files": [{"id": "child_1", "name": "nested.mp4", "size": 512}],
+            "folders": [],
+        }]
+        page.route(re.compile(r"/api/sessions/B(\?|$)"), lambda r: r.fulfill(json=data_b))
+        page.route("**/api/preview/video*", lambda r: r.fulfill(json={"streams": []}))
+        page.evaluate("() => { window.__opened = []; window.open = (...args) => { window.__opened.push(args); return null; }; }")
+        page.set_viewport_size({"width": 1280, "height": 800})
+        page.click('#treeWrap [data-tree-share-key="B"]')
+        page.wait_for_selector('#listWrap [data-id="sub_d"]')
+
+        page.dblclick('#listWrap [data-id="doc_1"]')
+        self.assertFalse(page.is_visible("#imgModal"))
+        self.assertFalse(page.is_visible("#videoModal"))
+        self.assertEqual(page.evaluate("window.__opened.length"), 0)
+
+        page.dblclick('#listWrap [data-id="img_1"]')
+        page.wait_for_selector("#imgModal.open")
+        self.assertEqual(page.evaluate("window.__opened.length"), 0)
+        page.keyboard.press("Escape")
+        page.wait_for_selector("#imgModal.open", state="hidden")
+
+        page.dblclick('#listWrap [data-id="vid_1"]')
+        page.wait_for_selector("#videoModal.open")
+        self.assertEqual(page.evaluate("window.__opened.length"), 0)
+        page.keyboard.press("Escape")
+        page.wait_for_selector("#videoModal.open", state="hidden")
+
+        page.dblclick('#listWrap [data-id="sub_d"]')
+        page.wait_for_selector('#listWrap [data-chk="child_1"]')
+        self.assertIn("双击子目录", page.inner_text("#crumbs"))
+        self.assertEqual(page.evaluate("window.__opened.length"), 0)

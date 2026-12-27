@@ -307,7 +307,7 @@
   .act-sep { width: 1px; height: 16px; background: var(--border); margin: 0 2px 0 4px; flex-shrink: 0; }
 
   /* Right Pane */
-  .content { flex: 1; display: flex; flex-direction: column; min-width: 0; background: var(--bg); }
+  .content { flex: 1; display: flex; flex-direction: column; min-width: 0; background: var(--bg); position: relative; }
   .crumb-bar {
     display: flex; align-items: center; justify-content: space-between; gap: 6px 12px; flex-wrap: wrap;
     padding: 5px 14px; border-bottom: 1px solid var(--border); background: #12151f;
@@ -354,15 +354,24 @@
   #searchInput { width: 175px; height: 28px; padding: 4px 8px; font-size: 12px; }
   #listSort { height: 28px; padding: 3px 7px; font-size: 12px; }
   .toolbar-right button { height: 28px; padding: 0 9px; font-size: 12px; display: inline-flex; align-items: center; }
-  .toolbar-right > button:disabled:is(#batchDelBtn, #batchEnqueueBtn, #batchRestoreBtn) { display: none; }
   #undoBtn:disabled { background: transparent; border-color: transparent; }
+  .selection-dock {
+    position: absolute; left: 50%; bottom: 12px; transform: translateX(-50%); z-index: 25;
+    display: flex; align-items: center; gap: 6px; padding: 6px 10px;
+    background: rgba(20, 23, 32, 0.95); border: 1px solid var(--border); border-radius: 10px;
+    box-shadow: 0 10px 28px rgba(0,0,0,0.55); backdrop-filter: blur(8px);
+    max-width: calc(100% - 24px); flex-wrap: wrap; justify-content: center;
+  }
+  .selection-dock:not(.visible) { display: none; }
+  .selection-dock button { height: 28px; padding: 0 10px; font-size: 12px; display: inline-flex; align-items: center; }
+  .selection-dock button:disabled { display: none; }
   .seg { display: inline-flex; border: 1px solid var(--border); border-radius: 6px; overflow: hidden; max-width: 100%; overflow-x: auto; -webkit-overflow-scrolling: touch; }
   .seg button {
     border: none; border-radius: 0; padding: 4px 8px; height: 26px; font-size: 12px; background: var(--panel-2); color: var(--muted); flex-shrink: 0;
   }
   .seg button.active { background: var(--accent); color: #fff; font-weight: 600; }
 
-  .list-wrap { flex: 1; overflow: auto; -webkit-overflow-scrolling: touch; padding: 6px 12px 28px; }
+  .list-wrap { flex: 1; overflow: auto; -webkit-overflow-scrolling: touch; padding: 6px 12px 56px; }
   .app.at-library :is(.toolbar, .crumb-bar) { display: none; }
   #allSharesBtn {
     flex: 0 0 auto; color: #93c5fd; padding: 0 8px; height: 26px; font-size: 12px;
@@ -492,30 +501,47 @@
   .card-enqueue-row { padding-top: 5px; border-top: 1px solid rgba(42,48,66,0.55); }
   .card-enqueue-row .mini-btn.enqueue { width: 100%; }
 
-  /* Mobile List Card */
-  .m-list { display: flex; flex-direction: column; gap: 8px; padding: 2px 0; }
+  /* Mobile Compact Single-Row List */
+  .m-list { display: flex; flex-direction: column; gap: 3px; padding: 2px 0; }
   .m-item {
-    background: var(--panel); border: 1px solid var(--border); border-radius: 8px;
-    padding: 9px 10px; display: flex; flex-direction: column; gap: 8px;
+    background: var(--panel); border: 1px solid var(--border); border-radius: 6px;
+    padding: 6px 8px; min-height: 44px;
+    display: flex; align-items: center; gap: 8px;
     user-select: none; touch-action: manipulation;
-    content-visibility: auto; contain-intrinsic-size: auto 96px;
+    content-visibility: auto; contain-intrinsic-size: auto 48px;
   }
   .m-item.selected { border-color: var(--accent); background: rgba(76,141,255,0.12); }
   .m-item.is-deleted { opacity: 0.5; }
   .m-item.is-deleted .m-title { text-decoration: line-through; }
   .m-item.is-copied { opacity: 0.65; border-color: rgba(56,189,248,0.35); }
   .m-item.is-copied .m-title { text-decoration: line-through; color: #7dd3fc; }
-  .m-top { display: flex; align-items: flex-start; gap: 9px; }
+  .m-chk { margin: 0; flex-shrink: 0; transform: scale(1.05); }
+  .m-item .thumb, .m-item .icon-box { width: 36px; height: 26px; font-size: 14px; }
+  .m-item .name-stack { min-width: 0; flex: 1; }
   .m-title {
-    font-size: 13px; font-weight: 500; line-height: 1.35; word-break: break-all;
-    display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden;
+    font-size: 13px; font-weight: 500; line-height: 1.3;
+    overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
   }
-  .m-bottom {
-    display: flex; align-items: center; justify-content: space-between; gap: 6px; flex-wrap: wrap;
-    padding-top: 6px; border-top: 1px solid rgba(42,48,66,0.55);
+  .m-sub {
+    display: flex; align-items: center; gap: 6px; font-size: 11px; color: var(--muted);
+    line-height: 1.25; overflow: hidden; white-space: nowrap;
   }
-  .m-actions { display: flex; align-items: center; gap: 6px; }
-  .m-actions .mini-btn { padding: 5px 10px; font-size: 12px; }
+  .m-sub-txt { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; min-width: 0; }
+  .m-size { display: none; font-variant-numeric: tabular-nums; font-weight: 600; color: #cbd5e1; flex-shrink: 0; }
+  .m-size.gb { color: #93c5fd; }
+  .m-size.huge { color: #fcd34d; }
+  .m-size-wide { flex-shrink: 0; font-size: 11px; }
+  .m-actions { display: flex; align-items: center; gap: 4px; flex-shrink: 0; flex-wrap: nowrap; }
+  .m-actions .mini-btn { min-height: 28px; padding: 3px 7px; font-size: 12px; display: inline-flex; align-items: center; gap: 2px; }
+  @media (max-width: 520px) {
+    .m-item { padding: 5px 7px; gap: 6px; }
+    .m-item .thumb, .m-item .icon-box { width: 30px; height: 24px; font-size: 13px; }
+    .m-size-wide { display: none; }
+    .m-size { display: inline; }
+    .m-actions { gap: 3px; }
+    .m-actions .mini-btn { padding: 3px 6px; min-height: 28px; font-size: 12px; }
+    .m-btn-txt { display: none; }
+  }
   .load-more-bar {
     display: flex; align-items: center; justify-content: center; gap: 8px; flex-wrap: wrap;
     padding: 12px 8px 6px; color: var(--muted); font-size: 12px;
@@ -697,8 +723,7 @@
     .stats-actions { width: 100%; margin-left: 0; gap: 4px; }
     .stats-actions > button, .stats-actions .more-wrap > button { padding: 5px 7px; font-size: 12px; height: 28px; }
     .more-wrap { margin-left: auto; }
-    .m-actions .mini-btn, .card-foot .mini-btn { min-height: 34px; }
-    .m-actions { flex-wrap: wrap; }
+    .card-foot .mini-btn { min-height: 34px; }
 
     .sidebar {
       position: fixed; left: 0; top: 0; bottom: 0; z-index: 50;
@@ -906,18 +931,20 @@
           <label id="dupNameToggleWrap" style="display:none;align-items:center;gap:4px;font-size:12px;color:var(--muted);cursor:pointer;" title="开启后按文件名比对同分享同名文件及跨分享同名同大小文件（适合无哈希旧扫描）"><input type="checkbox" id="dupNameChk" /> 按文件名比对</label>
           <button type="button" class="danger" id="autoDedupBtn" style="display:none;" title="按勾选规则一键标删重复与已处理文件（进回收区，可 Ctrl+Z 撤销）">🧹 一键去重</button>
           <button type="button" id="undoBtn" disabled title="撤销上一次删除或恢复 (Ctrl+Z)">↩ 撤销</button>
-          <button type="button" class="primary" id="batchEnqueueBtn" disabled title="将选中项合并为单个 subset 清单并自动排序入队">↓ 入队选中</button>
-          <button type="button" class="danger" id="batchDelBtn" disabled>🗑 删除选中</button>
-          <button type="button" class="ok" id="batchRestoreBtn" style="display:none;" disabled>↩ 恢复选中</button>
         </div>
       </div>
 
       <div class="list-wrap" id="listWrap"></div>
+      <div class="selection-dock" id="selectionDock">
+        <button type="button" class="primary" id="batchEnqueueBtn" disabled title="将选中项合并为单个 subset 清单并自动排序入队">↓ 入队选中</button>
+        <button type="button" class="danger" id="batchDelBtn" disabled>🗑 删除选中</button>
+        <button type="button" class="ok" id="batchRestoreBtn" style="display:none;" disabled>↩ 恢复选中</button>
+      </div>
     </section>
   </div>
 
   <div class="footer">
-    <span>「↓ 入队」自动入队并移入已复制 · 单击预览（Ctrl/Shift 多选）· 双击目录打开 · Ctrl+Z 撤销</span>
+    <span>「↓ 入队」自动入队并移入已复制 · 单/双击预览图片视频 · 双击目录进入 · Ctrl+Z 撤销</span>
     <span id="footerRight">仅保存在本机，不修改原分享</span>
   </div>
 </div>
@@ -3225,6 +3252,7 @@
     $("batchEnqueueBtn").disabled = count === 0;
     $("batchDelBtn").disabled = count === 0;
     $("batchRestoreBtn").disabled = count === 0;
+    $("selectionDock").classList.toggle("visible", count > 0);
     $("batchEnqueueBtn").textContent = count ? `↓ 入队选中 (${count})` : "↓ 入队选中";
     $("batchDelBtn").textContent = count ? `🗑 删除选中 (${count})` : "🗑 删除选中";
     $("batchRestoreBtn").textContent = count ? `↩ 恢复选中 (${count})` : "↩ 恢复选中";
@@ -3385,7 +3413,7 @@
       wrap.innerHTML = state.sessions.length ? renderLibrary() : `
         <div class="empty-state">
           <h3>粘贴 PikPak 分享链接即可开始</h3>
-          <p>无需登录账号、不影响后台下载；每个目录树节点标清 GB 体积，单击文件即可预览（双击目录跳转浏览器），删掉不想要的内容后可一键导出 subset 清单。</p>
+          <p>无需登录账号、不影响后台下载；每个目录树节点标清 GB 体积，单击文件即可预览（双击目录进入），删掉不想要的内容后可一键导出 subset 清单。</p>
         </div>`;
       state.visibleRows = [];
       updateBatchButtons();
@@ -3450,7 +3478,7 @@
           ? `<button type="button" class="mini-btn" data-row-enter="${escHtml(r.id)}">进入</button>`
           : "";
         return `
-          <div class="card ${sel ? "selected" : ""} ${stateCls}" data-idx="${idx}" data-id="${escHtml(r.id)}" data-kind="${r.kind}" title="${escHtml(r.kind === "file" ? (isImage(r.file) ? "单击本页灯箱预览图片" : (isVideo(r.file) ? "单击本页预览视频" : "单击选中（点「↗ 预览」在浏览器打开）")) : "双击在浏览器打开目录")}">
+          <div class="card ${sel ? "selected" : ""} ${stateCls}" data-idx="${idx}" data-id="${escHtml(r.id)}" data-kind="${r.kind}" title="${escHtml(r.kind === "file" ? (isImage(r.file) ? "单击本页灯箱预览图片" : (isVideo(r.file) ? "单击本页预览视频" : "单击选中（点「↗ 预览」在浏览器打开）")) : "双击进入目录（点「↗ 预览」在浏览器打开）")}">
             <div class="card-media">
               <input type="checkbox" class="card-check" data-chk="${escHtml(r.id)}" ${sel ? "checked" : ""} />
               ${thumb}
@@ -3471,7 +3499,7 @@
       return;
     }
 
-    // Compact card list for mobile screens
+    // Compact single-row list for mobile screens
     if (isCompactList()) {
       wrap.innerHTML = `<div class="m-list">${shownRows.map((r, idx) => {
         const sel = state.selectedIds.has(r.id);
@@ -3487,31 +3515,27 @@
           : ((state.filter === "all" || state.filter === "dup") && r.reason === "direct" ? `<span class="cat-badge deleted">已删</span>` : "");
         const statusBadge = fileStatusBadgeHtml(r);
         const sizeCls = r.size >= 10 * (1024 ** 3) ? "huge" : (r.size >= 1024 ** 3 ? "gb" : "");
+        const openIcon = r.kind === "file" && isImage(r.file) ? "🔍" : (r.kind === "file" && isVideo(r.file) ? "▶" : "↗");
         const enterBtn = r.kind === "folder"
-          ? `<button type="button" class="mini-btn" data-row-enter="${escHtml(r.id)}">进入</button>`
+          ? `<button type="button" class="mini-btn" data-row-enter="${escHtml(r.id)}" title="进入目录">▸<span class="m-btn-txt"> 进入</span></button>`
           : "";
         const delRestoreBtn = r.deleted
-          ? `<button type="button" class="mini-btn" data-row-restore="${escHtml(r.id)}">↩ 恢复</button>`
-          : `<button type="button" class="mini-btn del" data-row-del="${escHtml(r.id)}">🗑 删</button>`;
+          ? `<button type="button" class="mini-btn" data-row-restore="${escHtml(r.id)}" title="恢复">↩<span class="m-btn-txt"> 恢复</span></button>`
+          : `<button type="button" class="mini-btn del" data-row-del="${escHtml(r.id)}" title="删除">🗑<span class="m-btn-txt"> 删</span></button>`;
         return `
           <div class="m-item ${sel ? "selected" : ""} ${stateCls}" data-idx="${idx}" data-id="${escHtml(r.id)}" data-kind="${r.kind}">
-            <div class="m-top">
-              <input type="checkbox" style="margin-top:6px;transform:scale(1.15);" data-chk="${escHtml(r.id)}" ${sel ? "checked" : ""} />
-              ${media}
-              <div class="name-stack">
-                <div class="m-title">${badge}${dupBadgeHtml(r)}${reasonBadge}${escHtml(r.name)}${statusBadge}</div>
-                <div class="item-sub">${escHtml(r.sub)}</div>
-              </div>
+            <input type="checkbox" class="m-chk" data-chk="${escHtml(r.id)}" ${sel ? "checked" : ""} />
+            ${media}
+            <div class="name-stack">
+              <div class="m-title">${badge}${dupBadgeHtml(r)}${reasonBadge}${escHtml(r.name)}${statusBadge}</div>
+              <div class="m-sub"><span class="m-size ${sizeCls}">${fmtSize(r.size)}</span><span class="m-sub-txt">${escHtml(r.sub)}</span></div>
             </div>
-            <div class="m-bottom">
-              <span class="size-tag ${sizeCls}">${fmtSize(r.size)}</span>
-              <div class="m-actions">
-                ${enterBtn}
-                <button type="button" class="mini-btn open" data-row-open="${escHtml(r.id)}" data-open-kind="${r.kind}" title="${previewBtnTitle(r)}">${previewBtnLabel(r)}</button>
-                ${delRestoreBtn}
-                <span class="act-sep"></span>
-                ${enqueueBtnHtml(r)}
-              </div>
+            <span class="size-tag m-size-wide ${sizeCls}">${fmtSize(r.size)}</span>
+            <div class="m-actions">
+              ${enterBtn}
+              <button type="button" class="mini-btn open" data-row-open="${escHtml(r.id)}" data-open-kind="${r.kind}" title="${previewBtnTitle(r)}">${openIcon}<span class="m-btn-txt"> 预览</span></button>
+              ${delRestoreBtn}
+              ${enqueueBtnHtml(r, '↓<span class="m-btn-txt"> 入队</span>')}
             </div>
           </div>`;
       }).join("")}</div>${moreHtml}`;
@@ -3524,7 +3548,7 @@
         <thead>
           <tr>
             <th style="width:34px;"><input type="checkbox" id="selectAllChk" ${allChecked ? "checked" : ""} /></th>
-            <th>名称（单击图片/视频本页预览，双击目录跳浏览器）</th>
+            <th>名称（单/双击图片视频本页预览，双击目录进入）</th>
             <th style="width:118px;text-align:right;">占用空间</th>
             <th class="col-act" style="text-align:right;">操作</th>
           </tr>
@@ -3551,7 +3575,7 @@
               ? `<button type="button" class="mini-btn" data-row-restore="${escHtml(r.id)}">↩ 恢复</button>`
               : `<button type="button" class="mini-btn del" data-row-del="${escHtml(r.id)}">🗑 删除</button>`;
             return `
-              <tr class="${sel ? "selected" : ""} ${stateCls}" data-idx="${idx}" data-id="${escHtml(r.id)}" data-kind="${r.kind}" title="${escHtml(r.kind === "file" ? (isImage(r.file) ? "单击本页灯箱预览图片" : (isVideo(r.file) ? "单击本页预览视频" : "单击选中（点「↗ 预览」在浏览器打开）")) : "双击在浏览器打开目录")}">
+              <tr class="${sel ? "selected" : ""} ${stateCls}" data-idx="${idx}" data-id="${escHtml(r.id)}" data-kind="${r.kind}" title="${escHtml(r.kind === "file" ? (isImage(r.file) ? "单击本页灯箱预览图片" : (isVideo(r.file) ? "单击本页预览视频" : "单击选中（点「↗ 预览」在浏览器打开）")) : "双击进入目录（点「↗ 预览」在浏览器打开）")}">
                 <td><input type="checkbox" data-chk="${escHtml(r.id)}" ${sel ? "checked" : ""} /></td>
                 <td>
                   <div class="name-cell">
@@ -4599,8 +4623,23 @@
       return;
     }
     const row = e.target.closest("[data-idx]");
-    if (!row || row.dataset.kind !== "folder") return;
-    openFolderInBrowser(row.dataset.id);
+    if (!row) return;
+    if (row.dataset.kind === "folder") {
+      enterFolder(row.dataset.id);
+      return;
+    }
+    const f = getFileById(row.dataset.id);
+    if (f && isImage(f)) {
+      if (!$("imgModal").classList.contains("open") || lightboxFileId !== row.dataset.id) {
+        openImageLightbox(row.dataset.id);
+      }
+      return;
+    }
+    if (f && isVideo(f)) {
+      if (!$("videoModal").classList.contains("open") || videoModalFileId !== row.dataset.id) {
+        openVideoModal(row.dataset.id);
+      }
+    }
   });
 
   document.addEventListener("keydown", (e) => {
