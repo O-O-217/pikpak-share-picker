@@ -729,3 +729,57 @@ class BrowserTests(unittest.TestCase):
         page.wait_for_selector('#listWrap [data-chk="child_1"]')
         self.assertIn("双击子目录", page.inner_text("#crumbs"))
         self.assertEqual(page.evaluate("window.__opened.length"), 0)
+
+    def test_unified_media_preview_fallback_preload_and_full_title(self):
+        page = self.page
+        data_b = scan_share_tree(SampleShare(), "B")
+        long_img_name = "very-long-sample-image-name-for-full-display-check.png"
+        data_b["tree"]["files"] = [
+            {"id": "img_a", "name": long_img_name, "size": 3000, "thumbnail_link": "https://test.invalid/mock-thumb.png"},
+            {"id": "vid_a", "name": "sample-video.mp4", "size": 2000},
+            {"id": "img_b", "name": "sample-next.png", "size": 1000, "thumbnail_link": "https://test.invalid/mock-thumb-2.png"},
+        ]
+        page.route(re.compile(r"/api/sessions/B(\?|$)"), lambda r: r.fulfill(json=data_b))
+        page.route("**/mock-thumb*.png", lambda r: r.fulfill(status=200, content_type="image/png", body=b"\x89PNG\r\n\x1a\n"))
+        preview_calls = []
+        def serve_preview(route):
+            preview_calls.append(route.request.url)
+            route.fulfill(json={
+                "streams": [
+                    {"label": "BadStream", "url": "https://test.invalid/bad.mp4", "proxy_url": "https://test.invalid/bad-proxy.mp4", "vcodec": "h264"},
+                    {"label": "GoodStream", "url": "https://test.invalid/good.mp4", "proxy_url": "https://test.invalid/good-proxy.mp4", "vcodec": "h264"},
+                ],
+                "thumbnail_link": "",
+                "auth_mode": "anon",
+            })
+        page.route("**/api/preview/video*", serve_preview)
+        page.route("**/bad*.mp4", lambda r: r.fulfill(status=500, body=b""))
+        page.route("**/good*.mp4", lambda r: r.fulfill(status=200, content_type="video/mp4", body=b""))
+        page.evaluate("() => { window.__copied = []; Object.defineProperty(navigator, 'clipboard', { configurable: true, value: { writeText: t => { window.__copied.push(t); return Promise.resolve(); } } }); }")
+        page.set_viewport_size({"width": 1280, "height": 800})
+        page.click('#treeWrap [data-tree-share-key="B"]')
+        page.wait_for_selector('#listWrap [data-id="img_a"]')
+
+        # Open img_a: unified counter 1 / 3, full title clickable to copy, debounced preload hits vid_a
+        page.click('#listWrap [data-id="img_a"] .item-name')
+        page.wait_for_selector("#imgModal.open")
+        self.assertEqual(page.inner_text("#imgModalCounter"), "1 / 3")
+        self.assertEqual(page.inner_text("#imgModalTitle"), long_img_name)
+        page.click("#imgModalTitle")
+        page.wait_for_function("window.__copied.length === 1")
+        self.assertEqual(page.evaluate("window.__copied[0]"), long_img_name)
+        page.wait_for_timeout(400)
+        self.assertTrue(any("file_id=vid_a" in u for u in preview_calls))
+
+        # Step next: unified switch to vid_a (2 / 3), auto-fallback from bad.mp4 -> bad-proxy.mp4 -> good.mp4
+        page.click("#imgNextBtn")
+        page.wait_for_selector("#videoModal.open")
+        self.assertFalse(page.is_visible("#imgModal"))
+        self.assertEqual(page.inner_text("#videoModalCounter"), "2 / 3")
+        page.wait_for_function("() => document.querySelector('#videoModalPlayer').getAttribute('src') === 'https://test.invalid/good.mp4'")
+
+        # Step next: unified switch to img_b (3 / 3)
+        page.click("#videoModalNextBtn")
+        page.wait_for_selector("#imgModal.open")
+        self.assertFalse(page.is_visible("#videoModal"))
+        self.assertEqual(page.inner_text("#imgModalCounter"), "3 / 3")

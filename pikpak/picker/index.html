@@ -660,20 +660,32 @@
     display: flex; align-items: center; justify-content: space-between; gap: 10px; margin-bottom: 8px;
   }
   .img-title {
-    flex: 1; min-width: 0; font-size: 14px; font-weight: 600;
-    overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+    flex: 1; min-width: 0; font-size: 13px; font-weight: 600; line-height: 1.35;
+    white-space: normal; word-break: break-all; max-height: 3.1em; overflow-y: auto;
+    cursor: pointer;
   }
+  .img-title:hover { color: #93c5fd; }
+  .preview-badge {
+    display: inline-flex; align-items: center; gap: 3px;
+    padding: 1px 6px; border-radius: 999px; font-size: 11px;
+    background: rgba(34, 197, 94, 0.14); color: #86efac;
+    border: 1px solid rgba(34, 197, 94, 0.35); white-space: nowrap;
+  }
+  .preview-badge:empty { display: none; }
   .img-counter { font-size: 12px; color: var(--muted); font-variant-numeric: tabular-nums; white-space: nowrap; }
   .img-stage {
     position: relative; display: flex; align-items: center; justify-content: center;
     background: #090b10; border: 1px solid var(--border); border-radius: 8px;
     min-height: 220px; max-height: 66dvh; overflow: hidden; padding: 8px;
+    touch-action: pan-y;
   }
   .img-stage img {
     max-width: 100%; max-height: calc(66dvh - 16px); object-fit: contain; border-radius: 4px;
+    transition: transform 0.16s ease, opacity 0.16s ease;
   }
   .img-stage video {
     width: 100%; max-height: calc(66dvh - 12px); background: #000; border-radius: 6px;
+    transition: transform 0.16s ease, opacity 0.16s ease;
   }
   .img-fallback {
     color: var(--muted); font-size: 13px; text-align: center; padding: 28px 16px; line-height: 1.6;
@@ -1022,8 +1034,9 @@
 <div class="modal-bg" id="imgModal">
   <div class="modal img-modal-box" role="dialog" aria-modal="true">
     <div class="img-head">
-      <span class="img-title" id="imgModalTitle"></span>
+      <span class="img-title" id="imgModalTitle" title="点击复制完整文件名"></span>
       <span class="img-counter" id="imgModalCounter"></span>
+      <span class="preview-badge" id="imgPreloadBadge"></span>
       <button type="button" class="ghost" id="closeImgModalX" title="关闭 (Esc)">✕</button>
     </div>
     <div class="img-stage" id="imgStage">
@@ -1032,15 +1045,15 @@
     </div>
     <div class="img-meta">
       <span id="imgModalMeta"></span>
-      <span>当前为分享缩略图，需原图可点「原页面打开」</span>
+      <span>左右滑动切换 · 点击标题复制文件名 · 缺缩略图自动取原图</span>
     </div>
     <div class="modal-foot" style="justify-content:space-between;">
       <div style="display:flex;gap:8px;flex-wrap:wrap;">
-        <button type="button" id="imgPrevBtn">← 上一张</button>
-        <button type="button" id="imgNextBtn">下一张 →</button>
+        <button type="button" id="imgPrevBtn">← 上一个</button>
+        <button type="button" id="imgNextBtn">下一个 →</button>
       </div>
       <div style="display:flex;gap:8px;flex-wrap:wrap;">
-        <button type="button" class="danger" id="imgModalDelBtn" title="直接删除当前图片并切到下一张 (Delete)">🗑 删除</button>
+        <button type="button" class="danger" id="imgModalDelBtn" title="直接删除当前图片并切到下一个 (Delete)">🗑 删除</button>
         <button type="button" class="ok" id="imgModalEnqBtn" title="入队当前图片并复制 ID">↓ 入队</button>
         <button type="button" id="imgOpenOrigBtn">↗ 原页面打开</button>
         <button type="button" class="primary" id="closeImgModalBtn">关闭</button>
@@ -1052,17 +1065,19 @@
 <div class="modal-bg" id="videoModal">
   <div class="modal img-modal-box" role="dialog" aria-modal="true" style="max-width:860px;">
     <div class="img-head">
-      <span class="img-title" id="videoModalTitle"></span>
+      <span class="img-title" id="videoModalTitle" title="点击复制完整文件名"></span>
+      <span class="img-counter" id="videoModalCounter"></span>
       <select id="videoQualitySelect" aria-label="切换清晰度" style="padding:3px 7px;font-size:12px;display:none;"></select>
       <button type="button" class="ghost" id="closeVideoModalX" title="关闭 (Esc)">✕</button>
     </div>
-    <div class="img-stage" style="padding:6px;">
+    <div class="img-stage" id="videoStage" style="padding:6px;">
       <video id="videoModalPlayer" controls playsinline preload="metadata" referrerpolicy="no-referrer" style="display:none;"></video>
       <div class="img-fallback" id="videoModalFallback" style="display:none;"></div>
     </div>
     <div class="img-meta">
       <span id="videoModalMeta"></span>
-      <span>浏览器直连免登录播放；若编码不兼容可切换 720P/480P 或点「原页面打开」</span>
+      <span class="preview-badge" id="videoPreloadBadge"></span>
+      <span>自动优先兼容编码与失败顺延 · 左右滑动切换 · 点击标题复制文件名</span>
     </div>
     <div class="modal-foot" style="justify-content:space-between;">
       <div style="display:flex;gap:8px;flex-wrap:wrap;">
@@ -1078,6 +1093,7 @@
     </div>
   </div>
 </div>
+<video id="videoPreloadEl" preload="metadata" muted playsinline referrerpolicy="no-referrer" style="display:none;"></video>
 
 <div class="modal-bg" id="watchModal">
   <div class="modal" role="dialog" aria-modal="true" style="max-width:700px;">
@@ -1547,12 +1563,8 @@
   function previewFile(fileId) {
     const file = getFileById(fileId);
     if (!file) return;
-    if (isImage(file)) {
-      openImageLightbox(fileId);
-      return;
-    }
-    if (isVideo(file)) {
-      openVideoModal(fileId);
+    if (isImage(file) || isVideo(file)) {
+      openPreviewMedia(fileId, 0);
       return;
     }
     openFileInBrowser(fileId);
@@ -1560,60 +1572,338 @@
 
   let videoModalFileId = null;
   let videoModalReqSeq = 0;
-  function getPreviewVideos() {
+  let lightboxFileId = null;
+  let mediaImgReqSeq = 0;
+  let videoAttempts = [];
+  let videoAttemptIdx = -1;
+  let videoStreamsCache = [];
+  let preloadTimer = null;
+  let preloadVideoUrl = "";
+  let preloadVideoFileId = "";
+  let lazyLoadingMore = false;
+  let _cachedHevcSupport = null;
+  const MEDIA_CACHE_TTL_MS = 240 * 1000;
+  const MEDIA_CACHE_MAX = 60;
+  const PRELOAD_IMG_MAX = 8;
+  const mediaPreviewCache = new Map();
+  const mediaFetchInFlight = new Map();
+  const preloadImgPool = new Map();
+
+  function browserSupportsHevc() {
+    if (_cachedHevcSupport !== null) return _cachedHevcSupport;
+    try {
+      const v = document.createElement("video");
+      const a = v.canPlayType('video/mp4; codecs="hvc1.1.6.L93.B0"');
+      const b = v.canPlayType('video/mp4; codecs="hev1.1.6.L93.B0"');
+      _cachedHevcSupport = a === "probably" || b === "probably";
+    } catch {
+      _cachedHevcSupport = false;
+    }
+    return _cachedHevcSupport;
+  }
+
+  function activePreviewId() {
+    if ($("videoModal").classList.contains("open") && videoModalFileId) return videoModalFileId;
+    if ($("imgModal").classList.contains("open") && lightboxFileId) return lightboxFileId;
+    return null;
+  }
+
+  function getPreviewMedia() {
     const out = [];
     for (const r of state.visibleRows) {
-      if (r.kind === "file" && r.file && isVideo(r.file)) out.push(r.file);
+      if (r.kind === "file" && r.file && (isImage(r.file) || isVideo(r.file))) out.push(r.file);
     }
     return out;
   }
 
-  function updateVideoModalNav() {
-    const file = videoModalFileId ? getFileById(videoModalFileId) : null;
-    const vids = getPreviewVideos();
-    const idx = file ? vids.findIndex((f) => f.id === file.id) : -1;
-    $("videoModalPrevBtn").disabled = vids.length <= 1 || idx <= 0;
-    $("videoModalNextBtn").disabled = vids.length <= 1 || idx < 0 || idx >= vids.length - 1;
+  function getPreviewVideos() {
+    return getPreviewMedia();
+  }
+
+  function getLightboxImages() {
+    return getPreviewMedia();
+  }
+
+  function setPreloadBadge(text) {
+    $("imgPreloadBadge").textContent = text || "";
+    $("videoPreloadBadge").textContent = text || "";
+  }
+
+  function clearVideoPreload() {
+    clearTimeout(preloadTimer);
+    preloadTimer = null;
+    preloadVideoUrl = "";
+    preloadVideoFileId = "";
+    const pre = $("videoPreloadEl");
+    if (pre && pre.getAttribute("src")) {
+      pre.onloadedmetadata = null;
+      pre.onerror = null;
+      pre.pause();
+      pre.removeAttribute("src");
+      pre.load();
+    }
+    setPreloadBadge("");
+  }
+
+  function resetMediaCaches() {
+    clearVideoPreload();
+    mediaPreviewCache.clear();
+    mediaFetchInFlight.clear();
+    preloadImgPool.clear();
+  }
+
+  function cacheSetBounded(map, key, val, maxLen) {
+    if (map.has(key)) map.delete(key);
+    map.set(key, val);
+    while (map.size > maxLen) {
+      const oldest = map.keys().next().value;
+      if (oldest === undefined) break;
+      map.delete(oldest);
+    }
+  }
+
+  async function fetchMediaInfo(shareId, fileId) {
+    const cacheKey = `${shareId}:${fileId}`;
+    const now = Date.now();
+    const hit = mediaPreviewCache.get(cacheKey);
+    if (hit && now - hit.ts < MEDIA_CACHE_TTL_MS) return hit.data;
+    if (mediaFetchInFlight.has(cacheKey)) return mediaFetchInFlight.get(cacheKey);
+    const epoch = stateEpoch;
+    const qs = new URLSearchParams({ share_id: shareId, file_id: fileId });
+    const p = api(`/api/preview/video?${qs.toString()}`).then((data) => {
+      if (epoch === stateEpoch) {
+        cacheSetBounded(mediaPreviewCache, cacheKey, { ts: Date.now(), data }, MEDIA_CACHE_MAX);
+      }
+      return data;
+    }).finally(() => {
+      mediaFetchInFlight.delete(cacheKey);
+    });
+    mediaFetchInFlight.set(cacheKey, p);
+    return p;
+  }
+
+  function orderStreamsForBrowser(streams) {
+    const arr = (Array.isArray(streams) ? streams : []).map((s, origIdx) => ({ ...s, _idx: origIdx }));
+    if (browserSupportsHevc()) return arr;
+    const rank = (s) => {
+      const vc = String(s.vcodec || "").toLowerCase();
+      if (s.is_hls) return 4;
+      if (vc.includes("h264") || vc.includes("avc")) return 0;
+      if (!vc) return 1;
+      if (vc.includes("vp9") || vc.includes("vp8") || vc.includes("av1") || vc.includes("av01")) return 2;
+      if (vc.includes("hevc") || vc.includes("h265") || vc.includes("hvc")) return 3;
+      return 1;
+    };
+    arr.sort((a, b) => rank(a) - rank(b) || a._idx - b._idx);
+    return arr;
+  }
+
+  function buildVideoAttempts(orderedStreams, startIdx = 0) {
+    const out = [];
+    const len = orderedStreams.length;
+    for (let step = 0; step < len; step++) {
+      const idx = (startIdx + step) % len;
+      const s = orderedStreams[idx];
+      if (!s || !s.url) continue;
+      out.push({ streamIdx: idx, url: s.url, via: "direct", label: s.label || "" });
+      if (s.proxy_url) {
+        out.push({ streamIdx: idx, url: s.proxy_url, via: "proxy", label: s.label || "" });
+      }
+    }
+    return out;
+  }
+
+  function animateSlideIn(el, slideDir) {
+    if (!el || !slideDir) return;
+    el.style.transition = "none";
+    el.style.transform = `translateX(${slideDir > 0 ? 28 : -28}px)`;
+    el.style.opacity = "0.65";
+    void el.offsetWidth;
+    el.style.transition = "transform 0.16s ease, opacity 0.16s ease";
+    el.style.transform = "translateX(0)";
+    el.style.opacity = "1";
+  }
+
+  function updateUnifiedPreviewNav() {
+    const media = getPreviewMedia();
+    const curId = activePreviewId();
+    const file = curId ? getFileById(curId) : null;
+    const idx = file ? media.findIndex((f) => f.id === file.id) : -1;
+    const hasMoreRemote = !!(state.lazyMode && state.lazyHasMore);
+    const totalLabel = media.length ? `${idx >= 0 ? idx + 1 : "?"} / ${media.length}${hasMoreRemote ? "+" : ""}` : "";
+    const disablePrev = media.length <= 1 || idx <= 0;
+    const disableNext = (idx < 0 || idx >= media.length - 1) && !hasMoreRemote;
+    $("videoModalCounter").textContent = totalLabel;
+    $("imgModalCounter").textContent = totalLabel;
+    $("videoModalPrevBtn").disabled = disablePrev;
+    $("videoModalNextBtn").disabled = disableNext;
+    $("imgPrevBtn").disabled = disablePrev;
+    $("imgNextBtn").disabled = disableNext;
     $("videoModalDelBtn").disabled = !file || !!file.directDeleted;
     $("videoModalEnqBtn").disabled = !file || !state.session;
+    $("imgModalDelBtn").disabled = !file || !!file.directDeleted;
+    $("imgModalEnqBtn").disabled = !file || !state.session;
+  }
+
+  function maybeAutoLoadMoreMedia(idx, mediaLen) {
+    if (!state.lazyMode || !state.lazyHasMore || lazyLoadingMore) return;
+    if (idx >= Math.max(0, mediaLen - 5)) {
+      lazyLoadingMore = true;
+      fetchLazyItems(false, LIST_PAGE_SIZE).finally(() => {
+        lazyLoadingMore = false;
+        if (activePreviewId()) {
+          updateUnifiedPreviewNav();
+        }
+      });
+    }
+  }
+
+  function schedulePreloadAround(fileId) {
+    clearTimeout(preloadTimer);
+    preloadTimer = null;
+    if (!state.session || !fileId) return;
+    const session = state.session;
+    const epoch = stateEpoch;
+    const media = getPreviewMedia();
+    const idx = media.findIndex((f) => f.id === fileId);
+    if (idx < 0) return;
+    maybeAutoLoadMoreMedia(idx, media.length);
+    const next1 = media[idx + 1] || null;
+    const next2 = media[idx + 2] || null;
+    if (!next1) {
+      setPreloadBadge("");
+      return;
+    }
+    preloadTimer = setTimeout(async () => {
+      preloadTimer = null;
+      if (epoch !== stateEpoch || activePreviewId() !== fileId || !state.session || state.session.key !== session.key) return;
+      for (const item of [next1, next2]) {
+        if (!item) continue;
+        if (isImage(item) && item.thumbnail_link && !preloadImgPool.has(item.id)) {
+          const im = new Image();
+          im.referrerPolicy = "no-referrer";
+          im.src = item.thumbnail_link;
+          cacheSetBounded(preloadImgPool, item.id, im, PRELOAD_IMG_MAX);
+        }
+      }
+      try {
+        if (isVideo(next1)) {
+          const info = await fetchMediaInfo(session.share_id, next1.id);
+          if (epoch !== stateEpoch || activePreviewId() !== fileId) return;
+          const ordered = orderStreamsForBrowser(info.streams || []);
+          const best = ordered[0];
+          if (best && best.url && preloadVideoUrl !== best.url) {
+            const pre = $("videoPreloadEl");
+            preloadVideoUrl = best.url;
+            preloadVideoFileId = next1.id;
+            setPreloadBadge("");
+            pre.onloadedmetadata = () => {
+              if (epoch === stateEpoch && activePreviewId() === fileId && preloadVideoFileId === next1.id) {
+                setPreloadBadge("下个已预热");
+              }
+            };
+            pre.onerror = () => {
+              if (preloadVideoFileId === next1.id) setPreloadBadge("");
+            };
+            pre.src = best.url;
+            pre.load();
+          }
+        } else if (isImage(next1) && !next1.thumbnail_link) {
+          const info = await fetchMediaInfo(session.share_id, next1.id);
+          if (epoch !== stateEpoch || activePreviewId() !== fileId) return;
+          const u = info.image_url || info.image_proxy_url || "";
+          if (u && !preloadImgPool.has(next1.id)) {
+            const im = new Image();
+            im.referrerPolicy = "no-referrer";
+            im.onload = () => {
+              if (epoch === stateEpoch && activePreviewId() === fileId) setPreloadBadge("下个已预热");
+            };
+            im.src = u;
+            cacheSetBounded(preloadImgPool, next1.id, im, PRELOAD_IMG_MAX);
+          }
+        }
+      } catch {
+        // Silent prefetch failure; active item loads normally on demand.
+      }
+    }, 250);
+  }
+
+  function openPreviewMedia(fileId, slideDir = 0) {
+    const file = getFileById(fileId);
+    if (!file || !state.session) return;
+    if (isImage(file)) openImageLightbox(fileId, slideDir);
+    else if (isVideo(file)) openVideoModal(fileId, slideDir);
+    else openFileInBrowser(fileId);
+  }
+
+  function updateVideoModalNav() {
+    updateUnifiedPreviewNav();
+  }
+
+  async function stepPreviewMedia(delta) {
+    const curId = activePreviewId();
+    if (!curId) return;
+    let media = getPreviewMedia();
+    let idx = media.findIndex((f) => f.id === curId);
+    if (idx < 0) return;
+    let nextIdx = idx + delta;
+    if (nextIdx >= media.length && delta > 0 && state.lazyMode && state.lazyHasMore) {
+      if (!lazyLoadingMore) {
+        lazyLoadingMore = true;
+        try {
+          await fetchLazyItems(false, LIST_PAGE_SIZE);
+        } finally {
+          lazyLoadingMore = false;
+        }
+      }
+      media = getPreviewMedia();
+      idx = media.findIndex((f) => f.id === curId);
+      nextIdx = idx + delta;
+    }
+    if (nextIdx < 0 || nextIdx >= media.length) return;
+    openPreviewMedia(media[nextIdx].id, delta);
   }
 
   function stepVideoModal(delta) {
-    if (!videoModalFileId) return;
-    const vids = getPreviewVideos();
-    if (vids.length <= 1) return;
-    const idx = vids.findIndex((f) => f.id === videoModalFileId);
-    if (idx < 0) return;
-    const nextIdx = idx + delta;
-    if (nextIdx < 0 || nextIdx >= vids.length) return;
-    openVideoModal(vids[nextIdx].id);
+    stepPreviewMedia(delta);
+  }
+
+  function deleteCurrentPreviewMedia() {
+    const curId = activePreviewId();
+    if (!curId) return;
+    const prevMedia = getPreviewMedia();
+    const idx = prevMedia.findIndex((f) => f.id === curId);
+    markDeleted([curId]);
+    const nextMedia = getPreviewMedia();
+    if (!nextMedia.length) {
+      closeVideoModal();
+      closeImgModal();
+      return;
+    }
+    if (nextMedia.some((f) => f.id === curId)) {
+      const nextFile = prevMedia[idx + 1] || prevMedia[idx - 1];
+      if (nextFile && nextFile.id !== curId) openPreviewMedia(nextFile.id, 1);
+      else updateUnifiedPreviewNav();
+      return;
+    }
+    const nextFile = nextMedia[Math.min(idx >= 0 ? idx : 0, nextMedia.length - 1)];
+    if (nextFile) openPreviewMedia(nextFile.id, 1);
+    else {
+      closeVideoModal();
+      closeImgModal();
+    }
   }
 
   function deleteCurrentVideoModal() {
-    if (!videoModalFileId) return;
-    const curId = videoModalFileId;
-    const prevVids = getPreviewVideos();
-    const idx = prevVids.findIndex((f) => f.id === curId);
-    markDeleted([curId]);
-    const nextVids = getPreviewVideos();
-    if (!nextVids.length) {
-      closeVideoModal();
-      return;
-    }
-    if (nextVids.some((f) => f.id === curId)) {
-      const nextFile = prevVids[idx + 1] || prevVids[idx - 1];
-      if (nextFile && nextFile.id !== curId) openVideoModal(nextFile.id);
-      else updateVideoModalNav();
-      return;
-    }
-    const nextFile = nextVids[Math.min(idx >= 0 ? idx : 0, nextVids.length - 1)];
-    if (nextFile) openVideoModal(nextFile.id);
-    else closeVideoModal();
+    deleteCurrentPreviewMedia();
   }
 
-  function closeVideoModal() {
+  function closeVideoModal(keepPreload = false) {
     videoModalReqSeq += 1;
     videoModalFileId = null;
+    videoAttempts = [];
+    videoAttemptIdx = -1;
+    videoStreamsCache = [];
     const p = $("videoModalPlayer");
     p.onloadedmetadata = null;
     p.pause();
@@ -1623,16 +1913,43 @@
     p.style.display = "none";
     $("videoQualitySelect").style.display = "none";
     $("videoModal").classList.remove("open");
+    if (!keepPreload) clearVideoPreload();
   }
 
-  async function openVideoModal(fileId) {
+  function applyVideoAttempt(idx, seekTime = 0, autoPlay = true) {
+    const att = videoAttempts[idx];
+    if (!att) return false;
+    videoAttemptIdx = idx;
+    const player = $("videoModalPlayer");
+    const fb = $("videoModalFallback");
+    const qSel = $("videoQualitySelect");
+    const seq = videoModalReqSeq;
+    if (qSel.options[att.streamIdx]) qSel.selectedIndex = att.streamIdx;
+    fb.style.display = "none";
+    player.style.display = "block";
+    player.onloadedmetadata = () => {
+      if (seq !== videoModalReqSeq) return;
+      player.onloadedmetadata = null;
+      if (seekTime > 0 && isFinite(player.duration) && seekTime < player.duration) player.currentTime = seekTime;
+      if (autoPlay) player.play().catch(() => {});
+    };
+    player.src = att.url;
+    player.load();
+    if (autoPlay) player.play().catch(() => {});
+    return true;
+  }
+
+  async function openVideoModal(fileId, slideDir = 0) {
     const file = getFileById(fileId);
     if (!file || !state.session) return;
+    if ($("imgModal").classList.contains("open")) closeImgModal(true);
     const seq = ++videoModalReqSeq;
     videoModalFileId = fileId;
+    videoAttempts = [];
+    videoAttemptIdx = -1;
+    videoStreamsCache = [];
     $("videoModalTitle").textContent = file.name || "视频预览";
     $("videoModalMeta").textContent = `${fmtSize(file.size)}${fmtDur(file.duration) ? ` · ${fmtDur(file.duration)}` : ""}`;
-    updateVideoModalNav();
     const player = $("videoModalPlayer");
     const fb = $("videoModalFallback");
     const qSel = $("videoQualitySelect");
@@ -1643,120 +1960,108 @@
     qSel.style.display = "none";
     qSel.innerHTML = "";
     fb.style.display = "block";
-    fb.textContent = "正在免登录获取播放地址…";
+    fb.textContent = "正在获取播放地址…";
     $("videoModal").classList.add("open");
+    updateUnifiedPreviewNav();
+    animateSlideIn(player, slideDir);
+    schedulePreloadAround(fileId);
     try {
-      const qs = new URLSearchParams({ share_id: state.session.share_id, file_id: file.id });
-      const info = await api(`/api/preview/video?${qs.toString()}`);
+      const info = await fetchMediaInfo(state.session.share_id, file.id);
       if (seq !== videoModalReqSeq) return;
-      const streams = info.streams || [];
-      if (!streams.length) {
+      const ordered = orderStreamsForBrowser(info.streams || []);
+      if (!ordered.length) {
         fb.textContent = "未获取到直连播放流，请点击下方「原页面打开」。";
         return;
       }
-      qSel.innerHTML = streams.map((s, i) => `<option value="${escHtml(s.url)}" ${i === 0 ? "selected" : ""}>${escHtml(s.label)}</option>`).join("");
-      qSel.style.display = streams.length > 1 ? "" : "none";
+      videoStreamsCache = ordered;
+      qSel.innerHTML = ordered.map((s, i) => `<option value="${escHtml(s.url)}" ${i === 0 ? "selected" : ""}>${escHtml(s.label)}</option>`).join("");
+      qSel.style.display = ordered.length > 1 ? "" : "none";
       if (info.thumbnail_link || file.thumbnail_link) {
         player.setAttribute("poster", info.thumbnail_link || file.thumbnail_link);
       }
-      fb.style.display = "none";
-      player.style.display = "block";
-      player.src = streams[0].url;
-      player.play().catch(() => {});
+      videoAttempts = buildVideoAttempts(ordered, 0);
+      applyVideoAttempt(0, 0, true);
     } catch (e) {
       if (seq !== videoModalReqSeq) return;
       fb.textContent = `获取播放地址失败（${e.message}），可点击下方「原页面打开」。`;
     }
   }
 
-  let lightboxFileId = null;
-  function getLightboxImages() {
-    const out = [];
-    for (const r of state.visibleRows) {
-      if (r.kind === "file" && r.file && isImage(r.file)) out.push(r.file);
+  async function tryLoadFullImageFallback(file, seq) {
+    if (!file || !state.session) return;
+    const imgEl = $("imgModalImg");
+    const fbEl = $("imgModalFallback");
+    fbEl.style.display = "block";
+    fbEl.textContent = "正在获取原图地址…";
+    try {
+      const info = await fetchMediaInfo(state.session.share_id, file.id);
+      if (seq !== mediaImgReqSeq || lightboxFileId !== file.id) return;
+      const cands = [info.image_url, info.image_proxy_url].filter(Boolean);
+      if (!cands.length) {
+        fbEl.textContent = "暂无可预览图片，请点击下方「原页面打开」。";
+        return;
+      }
+      imgEl.dataset.fallbackIdx = "0";
+      imgEl.dataset.fallbacks = JSON.stringify(cands);
+      fbEl.style.display = "none";
+      imgEl.style.display = "block";
+      imgEl.alt = file.name || "";
+      imgEl.src = cands[0];
+    } catch {
+      if (seq !== mediaImgReqSeq || lightboxFileId !== file.id) return;
+      fbEl.textContent = "获取原图失败，请点击下方「原页面打开」。";
     }
-    return out;
   }
 
-  function renderImageLightbox() {
+  function renderImageLightbox(slideDir = 0) {
     const file = lightboxFileId ? getFileById(lightboxFileId) : null;
     if (!file) return;
-    const imgs = getLightboxImages();
-    const idx = imgs.findIndex((f) => f.id === file.id);
+    const seq = ++mediaImgReqSeq;
     $("imgModalTitle").textContent = file.name || "";
-    $("imgModalCounter").textContent = idx >= 0 ? `${idx + 1} / ${imgs.length}` : "";
     $("imgModalMeta").textContent = `${fmtSize(file.size)}${file.folderPath ? " · " + file.folderPath : ""}`;
-    $("imgPrevBtn").disabled = imgs.length <= 1 || idx <= 0;
-    $("imgNextBtn").disabled = imgs.length <= 1 || idx < 0 || idx >= imgs.length - 1;
-    $("imgModalDelBtn").disabled = !!file.directDeleted;
-    $("imgModalEnqBtn").disabled = !state.session;
+    updateUnifiedPreviewNav();
 
     const imgEl = $("imgModalImg");
     const fbEl = $("imgModalFallback");
+    imgEl.dataset.fallbackIdx = "";
+    imgEl.dataset.fallbacks = "";
     const url = String(file.thumbnail_link || "").trim();
     if (url) {
       fbEl.style.display = "none";
       imgEl.style.display = "block";
       imgEl.alt = file.name || "";
       imgEl.src = url;
+      animateSlideIn(imgEl, slideDir);
     } else {
       imgEl.removeAttribute("src");
       imgEl.style.display = "none";
-      fbEl.style.display = "block";
-      fbEl.textContent = "暂无分享缩略图，请点击下方「原页面打开」查看原图。";
+      tryLoadFullImageFallback(file, seq);
     }
+    schedulePreloadAround(file.id);
   }
 
-  function openImageLightbox(fileId) {
+  function openImageLightbox(fileId, slideDir = 0) {
+    if ($("videoModal").classList.contains("open")) closeVideoModal(true);
     lightboxFileId = fileId;
-    renderImageLightbox();
     $("imgModal").classList.add("open");
+    renderImageLightbox(slideDir);
   }
 
-  function closeImgModal() {
+  function closeImgModal(keepPreload = false) {
+    mediaImgReqSeq += 1;
     $("imgModal").classList.remove("open");
     $("imgModalImg").removeAttribute("src");
+    $("imgModalImg").dataset.fallbacks = "";
     lightboxFileId = null;
+    if (!keepPreload) clearVideoPreload();
   }
 
   function stepImageLightbox(delta) {
-    if (!lightboxFileId) return;
-    const imgs = getLightboxImages();
-    if (imgs.length <= 1) return;
-    const idx = imgs.findIndex((f) => f.id === lightboxFileId);
-    if (idx < 0) return;
-    const nextIdx = idx + delta;
-    if (nextIdx < 0 || nextIdx >= imgs.length) return;
-    lightboxFileId = imgs[nextIdx].id;
-    renderImageLightbox();
+    stepPreviewMedia(delta);
   }
 
   function deleteCurrentLightboxImage() {
-    if (!lightboxFileId) return;
-    const curId = lightboxFileId;
-    const prevImgs = getLightboxImages();
-    const idx = prevImgs.findIndex((f) => f.id === curId);
-    markDeleted([curId]);
-    const nextImgs = getLightboxImages();
-    if (!nextImgs.length) {
-      closeImgModal();
-      return;
-    }
-    if (nextImgs.some((f) => f.id === curId)) {
-      const nextFile = prevImgs[idx + 1] || prevImgs[idx - 1];
-      if (nextFile && nextFile.id !== curId) {
-        lightboxFileId = nextFile.id;
-      }
-      renderImageLightbox();
-      return;
-    }
-    const nextFile = nextImgs[Math.min(idx >= 0 ? idx : 0, nextImgs.length - 1)];
-    if (!nextFile) {
-      closeImgModal();
-      return;
-    }
-    lightboxFileId = nextFile.id;
-    renderImageLightbox();
+    deleteCurrentPreviewMedia();
   }
 
   function isVideo(f) {
@@ -2189,6 +2494,7 @@
   function closeSessionPreviews() {
     if ($("videoModal").classList.contains("open")) closeVideoModal();
     if ($("imgModal").classList.contains("open")) closeImgModal();
+    resetMediaCaches();
     $("exportModal").classList.remove("open");
   }
 
@@ -5698,104 +6004,164 @@
   $("qList").addEventListener("click", onQueueListClick);
   $("qRecentList").addEventListener("click", onQueueListClick);
 
-  // Image lightbox bindings
-  $("imgModalImg").addEventListener("error", () => {
-    $("imgModalImg").style.display = "none";
-    $("imgModalFallback").style.display = "block";
-    $("imgModalFallback").textContent = "缩略图加载失败，请点击下方「原页面打开」查看原图。";
+  // Image & Video unified preview bindings
+  $("imgModalTitle").addEventListener("click", async () => {
+    const txt = ($("imgModalTitle").textContent || "").trim();
+    if (!txt) return;
+    const ok = await copyText(txt);
+    showToast(ok ? "已复制完整文件名" : "复制失败，请手动选中");
   });
-  $("imgPrevBtn").addEventListener("click", () => stepImageLightbox(-1));
-  $("imgNextBtn").addEventListener("click", () => stepImageLightbox(1));
-  $("imgModalDelBtn").addEventListener("click", deleteCurrentLightboxImage);
+  $("videoModalTitle").addEventListener("click", async () => {
+    const txt = ($("videoModalTitle").textContent || "").trim();
+    if (!txt) return;
+    const ok = await copyText(txt);
+    showToast(ok ? "已复制完整文件名" : "复制失败，请手动选中");
+  });
+  $("imgModalImg").addEventListener("error", () => {
+    const imgEl = $("imgModalImg");
+    const rawList = imgEl.dataset.fallbacks;
+    if (rawList) {
+      try {
+        const list = JSON.parse(rawList);
+        const nextIdx = Number(imgEl.dataset.fallbackIdx || "0") + 1;
+        if (nextIdx < list.length) {
+          imgEl.dataset.fallbackIdx = String(nextIdx);
+          imgEl.src = list[nextIdx];
+          return;
+        }
+      } catch {}
+    }
+    imgEl.style.display = "none";
+    const file = lightboxFileId ? getFileById(lightboxFileId) : null;
+    if (file && !rawList) {
+      tryLoadFullImageFallback(file, mediaImgReqSeq);
+      return;
+    }
+    $("imgModalFallback").style.display = "block";
+    $("imgModalFallback").textContent = "图片加载失败，请点击下方「原页面打开」。";
+  });
+  $("imgPrevBtn").addEventListener("click", () => stepPreviewMedia(-1));
+  $("imgNextBtn").addEventListener("click", () => stepPreviewMedia(1));
+  $("imgModalDelBtn").addEventListener("click", deleteCurrentPreviewMedia);
   $("imgModalEnqBtn").addEventListener("click", async () => {
     if (!lightboxFileId) return;
     const curId = lightboxFileId;
-    const imgs = getLightboxImages();
-    const idx = imgs.findIndex((f) => f.id === curId);
+    const media = getPreviewMedia();
+    const idx = media.findIndex((f) => f.id === curId);
     await copyIdAndAutoDelete(curId, "文件 ID", false);
     if (!$("imgModal").classList.contains("open") || lightboxFileId !== curId) return;
-    const nextImgs = getLightboxImages();
-    if (!nextImgs.some((f) => f.id === curId)) {
-      if (!nextImgs.length) closeImgModal();
-      else {
-        lightboxFileId = nextImgs[Math.min(idx >= 0 ? idx : 0, nextImgs.length - 1)].id;
-        renderImageLightbox();
-      }
+    const nextMedia = getPreviewMedia();
+    if (!nextMedia.some((f) => f.id === curId)) {
+      if (!nextMedia.length) closeImgModal();
+      else openPreviewMedia(nextMedia[Math.min(idx >= 0 ? idx : 0, nextMedia.length - 1)].id, 1);
     } else {
-      renderImageLightbox();
+      updateUnifiedPreviewNav();
     }
   });
   $("imgOpenOrigBtn").addEventListener("click", () => {
     if (lightboxFileId) openFileInBrowser(lightboxFileId);
   });
-  $("closeImgModalBtn").addEventListener("click", closeImgModal);
-  $("closeImgModalX").addEventListener("click", closeImgModal);
+  $("closeImgModalBtn").addEventListener("click", () => closeImgModal());
+  $("closeImgModalX").addEventListener("click", () => closeImgModal());
   $("imgModal").addEventListener("click", (e) => {
     if (e.target === $("imgModal")) closeImgModal();
   });
-  let imgTouchStart = null;
-  $("imgStage").addEventListener("touchstart", (e) => {
-    imgTouchStart = e.touches.length === 1 ? { x: e.touches[0].clientX, y: e.touches[0].clientY } : null;
-  }, { passive: true });
-  $("imgStage").addEventListener("touchcancel", () => { imgTouchStart = null; }, { passive: true });
-  $("imgStage").addEventListener("touchend", (e) => {
-    if (!imgTouchStart || e.changedTouches.length !== 1) { imgTouchStart = null; return; }
-    const dx = e.changedTouches[0].clientX - imgTouchStart.x;
-    const dy = e.changedTouches[0].clientY - imgTouchStart.y;
-    imgTouchStart = null;
-    if (Math.abs(dx) >= 50 && Math.abs(dx) > Math.abs(dy) * 1.5) {
-      stepImageLightbox(dx < 0 ? 1 : -1);
-    }
-  }, { passive: true });
+
+  function bindSwipeStage(stageEl, getMediaEl, onStep) {
+    if (!stageEl) return;
+    let swipe = null;
+    stageEl.addEventListener("touchstart", (e) => {
+      if (e.touches.length !== 1) { swipe = null; return; }
+      if (e.target.closest("button, select, input, a")) { swipe = null; return; }
+      const t = e.touches[0];
+      const rect = stageEl.getBoundingClientRect();
+      if (getMediaEl().tagName === "VIDEO" && rect.bottom - t.clientY <= 52) {
+        swipe = null;
+        return;
+      }
+      swipe = { x: t.clientX, y: t.clientY, t0: Date.now(), locked: false };
+    }, { passive: true });
+    stageEl.addEventListener("touchmove", (e) => {
+      if (!swipe || e.touches.length !== 1) return;
+      const dx = e.touches[0].clientX - swipe.x;
+      const dy = e.touches[0].clientY - swipe.y;
+      if (!swipe.locked) {
+        if (Math.abs(dx) > 12 && Math.abs(dx) > Math.abs(dy) * 1.25) swipe.locked = true;
+        else if (Math.abs(dy) > 16) { swipe = null; return; }
+        else return;
+      }
+      const el = getMediaEl();
+      if (el) {
+        el.style.transition = "none";
+        el.style.transform = `translateX(${(dx * 0.45).toFixed(1)}px)`;
+      }
+    }, { passive: true });
+    const endSwipe = (e, cancelled) => {
+      if (!swipe) return;
+      const st = swipe;
+      swipe = null;
+      const el = getMediaEl();
+      if (el) {
+        el.style.transition = "transform 0.16s ease";
+        el.style.transform = "translateX(0)";
+      }
+      if (cancelled || !st.locked || !e.changedTouches || e.changedTouches.length !== 1) return;
+      const dx = e.changedTouches[0].clientX - st.x;
+      const dt = Date.now() - st.t0;
+      if (Math.abs(dx) >= 52 || (Math.abs(dx) >= 26 && dt < 220)) {
+        onStep(dx < 0 ? 1 : -1);
+      }
+    };
+    stageEl.addEventListener("touchcancel", (e) => endSwipe(e, true), { passive: true });
+    stageEl.addEventListener("touchend", (e) => endSwipe(e, false), { passive: true });
+  }
+  bindSwipeStage($("imgStage"), () => $("imgModalImg"), stepPreviewMedia);
+  bindSwipeStage($("videoStage"), () => $("videoModalPlayer"), stepPreviewMedia);
+
   $("videoQualitySelect").addEventListener("change", (e) => {
+    const selIdx = e.target.selectedIndex;
+    if (!videoModalFileId || !videoStreamsCache.length || selIdx < 0) return;
     const player = $("videoModalPlayer");
-    const url = e.target.value;
-    if (!url) return;
-    const seq = ++videoModalReqSeq;
     const t = Number(player.currentTime || 0);
     const wasPlaying = !player.paused;
-    $("videoModalFallback").style.display = "none";
-    player.style.display = "block";
-    player.onloadedmetadata = () => {
-      if (seq !== videoModalReqSeq) return;
-      player.onloadedmetadata = null;
-      if (t > 0 && isFinite(player.duration) && t < player.duration) player.currentTime = t;
-      if (wasPlaying) player.play().catch(() => {});
-    };
-    player.src = url;
-    player.load();
+    videoAttempts = buildVideoAttempts(videoStreamsCache, selIdx);
+    applyVideoAttempt(0, t, wasPlaying);
   });
   $("videoModalPlayer").addEventListener("error", () => {
     if (!videoModalFileId) return;
+    if (videoAttemptIdx + 1 < videoAttempts.length) {
+      applyVideoAttempt(videoAttemptIdx + 1, 0, true);
+      return;
+    }
     const player = $("videoModalPlayer");
     player.onloadedmetadata = null;
     player.style.display = "none";
     $("videoModalFallback").style.display = "block";
-    $("videoModalFallback").textContent = "当前画质浏览器无法播放，请尝试右上切换 720P/480P，或点击下方「原页面打开」。";
+    $("videoModalFallback").textContent = "全部画质与代理通道均无法播放，请点击下方「原页面打开」。";
   });
-  $("videoModalPrevBtn").addEventListener("click", () => stepVideoModal(-1));
-  $("videoModalNextBtn").addEventListener("click", () => stepVideoModal(1));
-  $("videoModalDelBtn").addEventListener("click", deleteCurrentVideoModal);
+  $("videoModalPrevBtn").addEventListener("click", () => stepPreviewMedia(-1));
+  $("videoModalNextBtn").addEventListener("click", () => stepPreviewMedia(1));
+  $("videoModalDelBtn").addEventListener("click", deleteCurrentPreviewMedia);
   $("videoModalEnqBtn").addEventListener("click", async () => {
     if (!videoModalFileId) return;
     const curId = videoModalFileId;
-    const vids = getPreviewVideos();
-    const idx = vids.findIndex((f) => f.id === curId);
+    const media = getPreviewMedia();
+    const idx = media.findIndex((f) => f.id === curId);
     await copyIdAndAutoDelete(curId, "文件 ID", false);
     if (!$("videoModal").classList.contains("open") || videoModalFileId !== curId) return;
-    const nextVids = getPreviewVideos();
-    if (!nextVids.some((f) => f.id === curId)) {
-      if (!nextVids.length) closeVideoModal();
-      else openVideoModal(nextVids[Math.min(idx >= 0 ? idx : 0, nextVids.length - 1)].id);
+    const nextMedia = getPreviewMedia();
+    if (!nextMedia.some((f) => f.id === curId)) {
+      if (!nextMedia.length) closeVideoModal();
+      else openPreviewMedia(nextMedia[Math.min(idx >= 0 ? idx : 0, nextMedia.length - 1)].id, 1);
     } else {
-      updateVideoModalNav();
+      updateUnifiedPreviewNav();
     }
   });
   $("videoOpenOrigBtn").addEventListener("click", () => {
     if (videoModalFileId) openFileInBrowser(videoModalFileId);
   });
-  $("closeVideoModalBtn").addEventListener("click", closeVideoModal);
-  $("closeVideoModalX").addEventListener("click", closeVideoModal);
+  $("closeVideoModalBtn").addEventListener("click", () => closeVideoModal());
+  $("closeVideoModalX").addEventListener("click", () => closeVideoModal());
   $("videoModal").addEventListener("click", (e) => {
     if (e.target === $("videoModal")) closeVideoModal();
   });

@@ -1916,6 +1916,105 @@ class PickerOfflineTests(unittest.TestCase):
         self.assertEqual(st, 200)
         self.assertTrue(conn2["auth_enabled"])
 
+    def test_preview_video_ranks_h264_before_hevc_and_returns_image_url(self):
+        class MediaClient:
+            def get_share_root(self, share_id, pass_code=""):
+                return {"share_status": "OK", "pass_code_token": "tok-1"}
+
+            def get_share_file_info(self, share_id, file_id, pass_code_token=""):
+                if file_id == "vid1":
+                    return {"file_info": {
+                        "mime_type": "video/mp4",
+                        "thumbnail_link": "https://cdn.example.invalid/t.jpg",
+                        "medias": [
+                            {"media_name": "720P", "resolution_name": "720P", "link": {"url": "https://cdn.example.invalid/hevc720"},
+                             "video": {"video_codec": "hevc", "audio_codec": "aac"}},
+                            {"media_name": "Original", "resolution_name": "720P", "link": {"url": "https://cdn.example.invalid/h264orig"},
+                             "video": {"video_codec": "h264", "audio_codec": "aac"}},
+                            {"media_name": "480P", "resolution_name": "480P", "link": {"url": "https://cdn.example.invalid/hls.m3u8"},
+                             "video": {"video_codec": "h264", "audio_codec": "aac"}},
+                        ],
+                    }}
+                return {"file_info": {
+                    "mime_type": "image/jpeg",
+                    "web_content_link": "https://cdn.example.invalid/full.jpg",
+                    "thumbnail_link": "",
+                }}
+
+        reg = {}
+        lock = threading.Lock()
+        vid = server._fetch_video_streams(MediaClient, {}, threading.Lock(), "SHARE1", "vid1", stream_registry=reg, stream_lock=lock)
+        self.assertEqual(vid["auth_mode"], "anon")
+        self.assertEqual(vid["streams"][0]["url"], "https://cdn.example.invalid/h264orig")
+        self.assertEqual(vid["streams"][0]["vcodec"], "h264")
+        self.assertIn("H.264", vid["streams"][0]["label"])
+        self.assertTrue(vid["streams"][0]["proxy_url"].startswith("/api/preview/stream?t="))
+        self.assertEqual(vid["streams"][1]["url"], "https://cdn.example.invalid/hevc720")
+        self.assertEqual(vid["streams"][2]["url"], "https://cdn.example.invalid/hls.m3u8")
+        self.assertTrue(vid["streams"][2]["is_hls"])
+
+        img = server._fetch_video_streams(MediaClient, {}, threading.Lock(), "SHARE1", "img1", stream_registry=reg, stream_lock=lock)
+        self.assertEqual(img["image_url"], "https://cdn.example.invalid/full.jpg")
+        self.assertTrue(img["image_proxy_url"].startswith("/api/preview/stream?t="))
+        self.assertEqual(img["streams"], [])
+
+    def test_preview_stream_proxy_allowlist_and_content_type_rewrite(self):
+        class MediaClient:
+            def get_share_root(self, share_id, pass_code=""):
+                return {"share_status": "OK", "pass_code_token": "tok-1"}
+
+            def get_share_file_info(self, share_id, file_id, pass_code_token=""):
+                return {"file_info": {
+                    "mime_type": "video/mp4",
+                    "medias": [
+                        {"media_name": "Original", "resolution_name": "720P", "link": {"url": "https://cdn.example.invalid/raw"},
+                         "video": {"video_codec": "h264", "audio_codec": "aac"}},
+                    ],
+                }}
+
+        class FakeUpstream:
+            status_code = 206
+            headers = {
+                "Content-Type": "application/octet-stream",
+                "Content-Length": "4",
+                "Content-Range": "bytes 0-3/10",
+            }
+            def __init__(self):
+                self.closed = False
+            def iter_content(self, chunk_size=65536):
+                yield b"DATA"
+            def close(self):
+                self.closed = True
+
+        httpd = server.create_server(port=0, store=self.store, client_factory=MediaClient)
+        port = httpd.server_address[1]
+        threading.Thread(target=httpd.serve_forever, daemon=True).start()
+        self.addCleanup(httpd.server_close)
+        self.addCleanup(httpd.shutdown)
+
+        with urlopen(f"http://127.0.0.1:{port}/api/preview/video?share_id=SHARE1&file_id=vid1", timeout=5) as r:
+            info = json.loads(r.read().decode("utf-8"))
+        proxy_path = info["streams"][0]["proxy_url"]
+
+        from urllib.error import HTTPError
+        # Unknown token rejected
+        with self.assertRaises(HTTPError) as ctx:
+            urlopen(f"http://127.0.0.1:{port}/api/preview/stream?t=unknown_tok", timeout=5)
+        self.assertEqual(ctx.exception.code, 404)
+
+        fake_up = FakeUpstream()
+        with patch.object(server.requests, "get", return_value=fake_up) as mock_get:
+            req = Request(f"http://127.0.0.1:{port}{proxy_path}", headers={"Range": "bytes=0-3"})
+            with urlopen(req, timeout=5) as r:
+                body = r.read()
+                self.assertEqual(r.status, 206)
+                self.assertEqual(r.headers.get("Content-Type"), "video/mp4")
+                self.assertEqual(r.headers.get("Content-Range"), "bytes 0-3/10")
+                self.assertEqual(body, b"DATA")
+            mock_get.assert_called_once()
+            self.assertEqual(mock_get.call_args.kwargs["headers"].get("Range"), "bytes=0-3")
+            self.assertTrue(fake_up.closed)
+
 
 if __name__ == "__main__":
     unittest.main()

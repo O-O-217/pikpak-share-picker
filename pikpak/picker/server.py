@@ -21,7 +21,9 @@ import time
 from urllib.parse import parse_qs, unquote, urlparse
 import uuid
 
-from ..client import PikPakShareClient
+import requests
+
+from ..client import PikPakShareClient, parse_expires_at
 from .. import runtime
 from ..runtime import BusyError, HOME, atomic_json, process_running, read_json, safe_err_label
 from .. import watch
@@ -582,19 +584,84 @@ class ScanManager:
 
 _SAFE_ID_RE = re.compile(r"^[A-Za-z0-9_-]+$")
 _PREVIEW_TOKEN_TTL = 600
+_PREVIEW_STREAM_TTL = 600
+_PREVIEW_STREAM_MAX = 256
+_PROXY_CHUNK_SIZE = 65536
 
 
-def _stream_sort_rank(label: str) -> tuple[int, str]:
-    low = label.lower()
+def _stream_sort_rank(label: str, vcodec: str = "", acodec: str = "", is_hls: bool = False) -> tuple[int, int, str]:
+    vc = (vcodec or "").lower()
+    ac = (acodec or "").lower()
+    low = (label or "").lower()
+    if is_hls or ac in ("ac3", "eac3", "dts", "truehd", "ec-3"):
+        tier = 4
+    elif "h264" in vc or "avc" in vc:
+        tier = 0
+    elif "vp9" in vc or "vp8" in vc or "av1" in vc or "av01" in vc:
+        tier = 2
+    elif "hevc" in vc or "h265" in vc or "hvc" in vc:
+        tier = 3
+    else:
+        tier = 1
     if "720" in low and "original" not in low:
-        return (0, label)
-    if "480" in low:
-        return (1, label)
-    if "original" in low:
-        return (2, label)
-    if "1080" in low:
-        return (3, label)
-    return (4, label)
+        res_rank = 0
+    elif "480" in low:
+        res_rank = 1
+    elif "original" in low:
+        res_rank = 2
+    elif "1080" in low:
+        res_rank = 3
+    else:
+        res_rank = 4
+    return (tier, res_rank, label)
+
+
+def _read_fresh_bearer_token() -> tuple[str, str, str] | None:
+    """Read-only bearer lookup from existing auth.json. Never refreshes or writes."""
+    try:
+        active = queue_bridge._read_active_task()
+        auth_path = queue_bridge._resolve_auth_path(active)
+        if not auth_path.is_file():
+            return None
+        data = read_json(auth_path)
+    except (OSError, ValueError):
+        return None
+    if not isinstance(data, dict):
+        return None
+    cred = data.get("credentials")
+    if not isinstance(cred, dict):
+        return None
+    acc = str(cred.get("access_token") or "").strip()
+    if not acc:
+        return None
+    exp = parse_expires_at(cred.get("expires_at"))
+    if exp <= time.time() + 60:
+        return None
+    client_id = str(data.get("client_id") or "YUMx5nI8ZU8Ap8pm").strip()
+    device_id = str(data.get("deviceid") or "").strip()
+    return (acc, client_id, device_id)
+
+
+def _register_preview_stream(
+    registry: dict[str, tuple[float, str, str]],
+    lock: threading.Lock,
+    url: str,
+    fallback_mime: str,
+) -> str:
+    now = time.time()
+    tok = secrets.token_urlsafe(16)
+    with lock:
+        if len(registry) >= _PREVIEW_STREAM_MAX:
+            expired = [k for k, v in registry.items() if v[0] <= now]
+            for k in expired:
+                registry.pop(k, None)
+            while len(registry) >= _PREVIEW_STREAM_MAX:
+                oldest = next(iter(registry), None)
+                if oldest is None:
+                    break
+                registry.pop(oldest, None)
+        registry[tok] = (now + _PREVIEW_STREAM_TTL, url, fallback_mime)
+    return f"/api/preview/stream?t={tok}"
 
 
 def _fetch_video_streams(
@@ -604,6 +671,8 @@ def _fetch_video_streams(
     share_id: str,
     file_id: str,
     pass_code: str = "",
+    stream_registry: dict[str, tuple[float, str, str]] | None = None,
+    stream_lock: threading.Lock | None = None,
 ) -> dict:
     if not _SAFE_ID_RE.fullmatch(share_id) or not _SAFE_ID_RE.fullmatch(file_id):
         raise ValueError("invalid_input")
@@ -614,21 +683,64 @@ def _fetch_video_streams(
         hit = token_cache.get(cache_key)
         if hit is not None and now - hit[0] < _PREVIEW_TOKEN_TTL:
             token = hit[1]
-    client = client_factory()
-    if not token:
-        root = client.get_share_root(share_id, pass_code=pass_code)
-        status = root.get("share_status")
-        if status not in (None, "", "OK"):
-            raise ValueError("share_unavailable")
-        token = str(root.get("pass_code_token") or "")
-        with token_lock:
-            if len(token_cache) > 64:
-                token_cache.clear()
-            token_cache[cache_key] = (now, token)
-    res = client.get_share_file_info(share_id, file_id, pass_code_token=token)
+
+    res = None
+    auth_mode = "anon"
+    if client_factory is PikPakShareClient:
+        bearer = _read_fresh_bearer_token()
+        if bearer is not None:
+            acc, client_id, device_id = bearer
+            headers = {
+                "Authorization": f"Bearer {acc}",
+                "x-client-id": client_id,
+            }
+            if device_id:
+                headers["x-device-id"] = device_id
+            try:
+                if not token:
+                    params = {"share_id": share_id}
+                    if pass_code:
+                        params["pass_code"] = pass_code
+                    r_root = requests.get("https://api-drive.mypikpak.com/drive/v1/share", params=params, headers=headers, timeout=12)
+                    if r_root.status_code == 200:
+                        root = r_root.json()
+                        if isinstance(root, dict) and root.get("share_status") in (None, "", "OK"):
+                            token = str(root.get("pass_code_token") or "")
+                            with token_lock:
+                                if len(token_cache) > 64:
+                                    token_cache.clear()
+                                token_cache[cache_key] = (now, token)
+                fi_params = {"share_id": share_id, "file_id": file_id}
+                if token:
+                    fi_params["pass_code_token"] = token
+                r_fi = requests.get("https://api-drive.mypikpak.com/drive/v1/share/file_info", params=fi_params, headers=headers, timeout=12)
+                if r_fi.status_code == 200:
+                    data = r_fi.json()
+                    if isinstance(data, dict):
+                        res = data
+                        auth_mode = "auth"
+            except Exception:
+                res = None
+
+    if res is None:
+        client = client_factory()
+        if not token:
+            root = client.get_share_root(share_id, pass_code=pass_code)
+            status = root.get("share_status")
+            if status not in (None, "", "OK"):
+                raise ValueError("share_unavailable")
+            token = str(root.get("pass_code_token") or "")
+            with token_lock:
+                if len(token_cache) > 64:
+                    token_cache.clear()
+                token_cache[cache_key] = (now, token)
+        res = client.get_share_file_info(share_id, file_id, pass_code_token=token)
+
     fi = res.get("file_info") if isinstance(res, dict) and isinstance(res.get("file_info"), dict) else res
     if not isinstance(fi, dict):
-        return {"streams": [], "thumbnail_link": ""}
+        return {"streams": [], "thumbnail_link": "", "image_url": "", "image_proxy_url": "", "mime_type": "", "auth_mode": auth_mode}
+
+    mime_type = str(fi.get("mime_type") or "").strip()
     seen_urls: set[str] = set()
     streams: list[dict] = []
     for m in fi.get("medias") or []:
@@ -639,21 +751,63 @@ def _fetch_video_streams(
         if not url or url in seen_urls or m.get("need_more_quota"):
             continue
         seen_urls.add(url)
+        v_meta = m.get("video") if isinstance(m.get("video"), dict) else {}
+        vcodec = str(v_meta.get("video_codec") or "").strip().lower()
+        acodec = str(v_meta.get("audio_codec") or "").strip().lower()
+        u_low = url.lower()
+        u_path = urlparse(url).path.lower()
+        is_hls = u_path.endswith(".m3u8") or "m3u8" in u_low
         m_name = str(m.get("media_name") or "").strip()
         r_name = str(m.get("resolution_name") or "").strip()
-        if m_name and r_name and r_name.lower() not in m_name.lower():
-            label = f"{m_name} ({r_name})"
-        else:
-            label = m_name or r_name or "默认"
-        streams.append({"label": label, "url": url})
-    streams.sort(key=lambda s: _stream_sort_rank(s["label"]))
-    if not streams:
-        wcl = str(fi.get("web_content_link") or "").strip()
-        if wcl:
-            streams.append({"label": "原文件", "url": wcl})
+        base_label = (
+            f"{m_name} ({r_name})"
+            if (m_name and r_name and r_name.lower() not in m_name.lower())
+            else (m_name or r_name or "默认")
+        )
+        vtag = "H.264" if ("h264" in vcodec or "avc" in vcodec) else ("HEVC" if ("hevc" in vcodec or "h265" in vcodec) else (vcodec.upper() if vcodec else ""))
+        label = f"{base_label} · {vtag}" if vtag else base_label
+        s_mime = "application/vnd.apple.mpegurl" if is_hls else (mime_type if mime_type.startswith("video/") else "video/mp4")
+        proxy_url = ""
+        if stream_registry is not None and stream_lock is not None:
+            proxy_url = _register_preview_stream(stream_registry, stream_lock, url, s_mime)
+        streams.append({
+            "label": label,
+            "url": url,
+            "proxy_url": proxy_url,
+            "vcodec": vcodec,
+            "acodec": acodec,
+            "is_hls": is_hls,
+            "mime_type": s_mime,
+        })
+    streams.sort(key=lambda s: _stream_sort_rank(s["label"], s["vcodec"], s["acodec"], s["is_hls"]))
+
+    wcl = str(fi.get("web_content_link") or "").strip()
+    if not streams and wcl and not mime_type.startswith("image/"):
+        s_mime = mime_type if mime_type.startswith("video/") else "video/mp4"
+        proxy_url = _register_preview_stream(stream_registry, stream_lock, wcl, s_mime) if (stream_registry is not None and stream_lock is not None) else ""
+        streams.append({
+            "label": "原文件",
+            "url": wcl,
+            "proxy_url": proxy_url,
+            "vcodec": "",
+            "acodec": "",
+            "is_hls": ".m3u8" in wcl.lower(),
+            "mime_type": s_mime,
+        })
+
+    image_url = wcl if (mime_type.startswith("image/") or (wcl and not streams)) else ""
+    image_proxy_url = ""
+    if image_url and stream_registry is not None and stream_lock is not None:
+        img_mime = mime_type if mime_type.startswith("image/") else "image/jpeg"
+        image_proxy_url = _register_preview_stream(stream_registry, stream_lock, image_url, img_mime)
+
     return {
         "streams": streams,
         "thumbnail_link": str(fi.get("thumbnail_link") or ""),
+        "image_url": image_url,
+        "image_proxy_url": image_proxy_url,
+        "mime_type": mime_type,
+        "auth_mode": auth_mode,
     }
 
 
@@ -667,6 +821,8 @@ def _make_handler(
 ):
     preview_tokens: dict[str, tuple[float, str]] = {}
     preview_lock = threading.Lock()
+    preview_stream_urls: dict[str, tuple[float, str, str]] = {}
+    preview_stream_lock = threading.Lock()
 
     base_allowed_hosts = frozenset({"127.0.0.1", "localhost", "::1", *(ip.lower() for ip in lan_ips)})
 
@@ -904,8 +1060,63 @@ def _make_handler(
                     sid = (qs.get("share_id") or [""])[0].strip()
                     fid = (qs.get("file_id") or [""])[0].strip()
                     pc = (qs.get("pass_code") or [""])[0].strip()
-                    info = _fetch_video_streams(scanner.client_factory, preview_tokens, preview_lock, sid, fid, pc)
+                    info = _fetch_video_streams(
+                        scanner.client_factory,
+                        preview_tokens,
+                        preview_lock,
+                        sid,
+                        fid,
+                        pc,
+                        stream_registry=preview_stream_urls,
+                        stream_lock=preview_stream_lock,
+                    )
                     self._send_json(HTTPStatus.OK, info)
+                    return
+                if path == "/api/preview/stream":
+                    qs = parse_qs(parsed.query)
+                    tok = (qs.get("t") or [""])[0].strip()
+                    entry = None
+                    if tok:
+                        now = time.time()
+                        with preview_stream_lock:
+                            hit = preview_stream_urls.get(tok)
+                            if hit is not None:
+                                if hit[0] > now:
+                                    entry = hit
+                                else:
+                                    preview_stream_urls.pop(tok, None)
+                    if entry is None:
+                        self._send_json(HTTPStatus.NOT_FOUND, {"error": "stream_expired"})
+                        return
+                    _, target_url, fallback_mime = entry
+                    req_headers = {}
+                    rng = self.headers.get("Range")
+                    if rng:
+                        req_headers["Range"] = rng
+                    upstream = None
+                    try:
+                        upstream = requests.get(target_url, headers=req_headers, stream=True, timeout=(10, 30))
+                        up_ct = (upstream.headers.get("Content-Type") or "").split(";", 1)[0].strip().lower()
+                        out_ct = fallback_mime if (not up_ct or up_ct == "application/octet-stream") else up_ct
+                        self.send_response(upstream.status_code)
+                        self.send_header("Content-Type", out_ct)
+                        if upstream.headers.get("Content-Length"):
+                            self.send_header("Content-Length", upstream.headers["Content-Length"])
+                        if upstream.headers.get("Content-Range"):
+                            self.send_header("Content-Range", upstream.headers["Content-Range"])
+                        self.send_header("Accept-Ranges", upstream.headers.get("Accept-Ranges") or "bytes")
+                        self.send_header("Cache-Control", "private, max-age=300")
+                        self.send_header("X-Content-Type-Options", "nosniff")
+                        self.end_headers()
+                        for chunk in upstream.iter_content(chunk_size=_PROXY_CHUNK_SIZE):
+                            if not chunk:
+                                continue
+                            self.wfile.write(chunk)
+                    except (BrokenPipeError, ConnectionResetError, ConnectionAbortedError):
+                        return
+                    finally:
+                        if upstream is not None:
+                            upstream.close()
                     return
                 if path == "/api/sessions":
                     self._send_json(HTTPStatus.OK, {
