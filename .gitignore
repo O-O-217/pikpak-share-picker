@@ -1,0 +1,27 @@
+# Local private runtime data (credentials, caches, manifests, ledgers, logs, tokens)
+pikpak/runtime/*
+!pikpak/runtime/.keep
+pikpak/bin/*
+!pikpak/bin/.keep
+
+# Credentials & local state files anywhere
+*auth*.json
+*token*.json
+*.log
+*.log.*
+*.bak
+*.bak.*
+*.pid
+*.lock
+
+# Python & tooling artifacts
+__pycache__/
+*.py[cod]
+.venv/
+venv/
+dist/
+.pytest_cache/
+
+# Local agent/handoff notes
+AGENTS.md
+HANDOFF.md
