@@ -783,3 +783,42 @@ class BrowserTests(unittest.TestCase):
         page.wait_for_selector("#imgModal.open")
         self.assertFalse(page.is_visible("#videoModal"))
         self.assertEqual(page.inner_text("#imgModalCounter"), "3 / 3")
+
+    def test_history_modal_tabs_search_and_pagination(self):
+        page = self.page
+        calls = []
+        def serve_history(route):
+            calls.append(route.request.url)
+            if "tab=files" in route.request.url:
+                route.fulfill(json={
+                    "tab": "files", "total": 1, "total_bytes": 4096,
+                    "offset": 0, "limit": 50, "has_more": False,
+                    "items": [{"id": "f99", "name": "hist-file.mp4", "share_id": "SH99", "size": 4096, "downloaded_at": "2026-12-27T02:30:00"}],
+                })
+                return
+            route.fulfill(json={
+                "tab": "tasks", "total": 2, "total_bytes": 8192,
+                "counts": {"all": 2, "active": 0, "done": 1, "failed": 1},
+                "offset": 0, "limit": 50, "has_more": True,
+                "items": [
+                    {"share": "SH1", "label": "HistTaskOne", "state": "done", "category": "done",
+                     "done_files": 2, "total_files": 2, "total_bytes": 4096, "failed_count": 0, "updated_at": "2026-12-27T02:00:00"},
+                    {"share": "SH2", "label": "HistTaskTwo", "state": "done_with_failures", "category": "failed",
+                     "done_files": 1, "total_files": 2, "total_bytes": 4096, "failed_count": 1, "updated_at": "2026-12-27T01:00:00"},
+                ],
+            })
+        page.route("**/api/history*", serve_history)
+        page.click("#queueBtn")
+        page.wait_for_selector("#openHistoryBtn")
+        page.click("#openHistoryBtn")
+        page.wait_for_selector("#historyModal.open")
+        page.wait_for_selector('#historyList:has-text("HistTaskOne")')
+        self.assertIn("共 2 条", page.inner_text("#historySummary"))
+        self.assertTrue(page.is_enabled("#historyNextBtn"))
+
+        page.click('#historyTabSeg [data-htab="files"]')
+        page.wait_for_selector('#historyList:has-text("hist-file.mp4")')
+        self.assertIn("共 1 个文件", page.inner_text("#historySummary"))
+        page.fill("#historySearchInput", "hist")
+        page.wait_for_timeout(320)
+        self.assertTrue(any("tab=files" in u and "q=hist" in u for u in calls))

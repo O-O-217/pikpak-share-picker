@@ -2524,3 +2524,330 @@ def toggle_preempt(share: str, out: str, preempt: bool) -> dict:
             raise FileNotFoundError("task_not_found")
         runtime.write_queue(items)
     return queue_snapshot()
+
+
+_DL_NAME_CACHE_LOCK = threading.Lock()
+_DL_NAME_CACHE: tuple[tuple[int, int, int], dict[str, str]] = ((0, 0, 0), {})
+
+
+def _extract_manifest_meta(mp: Path) -> tuple[str, str, int, int, list[str]]:
+    """Return (share_arg, label, file_count, total_bytes, names) from a manifest JSON."""
+    share_arg = ""
+    label = ""
+    total_bytes = 0
+    names: list[str] = []
+    file_count = 0
+    try:
+        m = runtime.read_json(mp)
+    except (OSError, ValueError):
+        return ("", "", 0, 0, [])
+    if not isinstance(m, dict):
+        return ("", "", 0, 0, [])
+    sid = str(m.get("share_id") or "").strip()
+    pid = str(m.get("parent_id") or "").strip()
+    if sid:
+        share_arg = f"{sid}/{pid}" if pid else sid
+    files = m.get("files") if isinstance(m.get("files"), list) else []
+    file_count = len(files)
+    top_dirs: set[str] = set()
+    for f in files:
+        if not isinstance(f, dict):
+            continue
+        sz = f.get("size")
+        if isinstance(sz, (int, float)) and sz > 0:
+            total_bytes += int(sz)
+        nm = str(f.get("name") or "").strip()
+        if nm:
+            names.append(nm)
+        rp = f.get("rel_parts")
+        if isinstance(rp, list) and len(rp) >= 2 and rp[0]:
+            top_dirs.add(str(rp[0]))
+    if len(top_dirs) == 1:
+        label = next(iter(top_dirs))
+    elif file_count == 1 and names:
+        label = Path(names[0]).stem or names[0]
+    elif files and isinstance(files[0], dict):
+        rp0 = files[0].get("rel_parts")
+        if isinstance(rp0, list) and rp0 and rp0[0]:
+            label = str(rp0[0])
+    return (share_arg, label, file_count, total_bytes, names)
+
+
+def _history_category(state: str, is_active: bool = False) -> str:
+    st = (state or "").strip().lower()
+    if is_active or st in ("queued", "downloading", "restoring", "cleaning", "daily_limit_wait", "cooling_down", "yielded", "running"):
+        return "active"
+    if st == "done":
+        return "done"
+    return "failed"
+
+
+def _build_history_tasks() -> list[dict]:
+    if not runtime.HOME.is_dir():
+        return []
+    active = _read_active_task()
+    active_status_res: Path | None = None
+    active_manifest_res: Path | None = None
+    if active:
+        if active.get("status"):
+            try:
+                active_status_res = Path(active["status"]).resolve()
+            except OSError:
+                active_status_res = None
+        if active.get("manifest"):
+            try:
+                active_manifest_res = Path(active["manifest"]).resolve()
+            except OSError:
+                active_manifest_res = None
+
+    rows: list[dict] = []
+    seen_stems: set[str] = set()
+    seen_shares_out: set[tuple[str, str]] = set()
+
+    # 1. Queued tasks
+    for q in runtime.read_queue():
+        if not isinstance(q, dict):
+            continue
+        share = str(q.get("share") or "").strip()
+        out = str(q.get("out") or "").strip()
+        label = str(q.get("label") or share or "排队任务").strip()
+        q_state = "expired" if q.get("dead") else "queued"
+        seen_shares_out.add((share, out))
+        rows.append({
+            "share": share,
+            "label": label,
+            "state": q_state,
+            "category": _history_category(q_state, is_active=(q_state == "queued")),
+            "done_files": int(q.get("done_files") or 0),
+            "total_files": int(q.get("total_files") or 0),
+            "total_bytes": int(q.get("total_bytes") or 0),
+            "failed_count": 0,
+            "updated_at": str(q.get("enqueued_at") or ""),
+            "out": out,
+            "_sort_ts": str(q.get("enqueued_at") or ""),
+            "_mtime": _mtime_or_zero(runtime.QUEUE),
+            "_search": f"{label}\n{share}".lower(),
+        })
+
+    # 2. All status_*.json files (and active status file if custom)
+    status_paths = list(runtime.HOME.glob("status_*.json"))
+    if active_status_res and active_status_res.is_file() and active_status_res not in {p.resolve() for p in status_paths}:
+        status_paths.append(active_status_res)
+    for sp in status_paths:
+        stem = sp.stem.removeprefix("status_")
+        seen_stems.add(stem)
+        try:
+            st = runtime.read_json(sp)
+        except (OSError, ValueError):
+            continue
+        if not isinstance(st, dict):
+            continue
+        is_act = False
+        try:
+            is_act = active_status_res is not None and sp.resolve() == active_status_res
+        except OSError:
+            pass
+        mp = sp.with_name("manifest_" + sp.name.removeprefix("status_"))
+        if is_act and active_manifest_res and active_manifest_res.is_file():
+            mp = active_manifest_res
+        share_arg, label, m_cnt, m_bytes, m_names = _extract_manifest_meta(mp) if mp.is_file() else ("", "", 0, 0, [])
+        if is_act and not share_arg and active:
+            share_arg = str(active.get("share") or "").strip()
+        if not label:
+            label = str(active.get("label") if (is_act and active and active.get("label")) else (share_arg or stem))
+        state = str(st.get("state") or ("downloading" if is_act else "unknown"))
+        updated_at = str(st.get("updated_at") or "")
+        out = str(active.get("out") or "") if (is_act and active) else ""
+        if share_arg:
+            seen_shares_out.add((share_arg, out))
+        rows.append({
+            "share": share_arg,
+            "label": label,
+            "state": state,
+            "category": _history_category(state, is_active=is_act),
+            "done_files": int(st.get("done_files") or 0),
+            "total_files": int(st.get("total_files") or m_cnt),
+            "total_bytes": int(st.get("total_bytes") or m_bytes),
+            "failed_count": int(st.get("failed_count") or 0),
+            "updated_at": updated_at,
+            "out": out,
+            "_sort_ts": updated_at,
+            "_mtime": _mtime_or_zero(sp),
+            "_search": f"{label}\n{share_arg}\n" + "\n".join(m_names[:200]).lower(),
+        })
+
+    # 3. Standalone manifest_*.json without matching status_*.json (enqueued/unstarted or legacy)
+    for mp in runtime.HOME.glob("manifest_*.json"):
+        stem = mp.stem.removeprefix("manifest_")
+        if stem in seen_stems:
+            continue
+        share_arg, label, m_cnt, m_bytes, m_names = _extract_manifest_meta(mp)
+        if not share_arg and not label:
+            continue
+        if share_arg and any(sh == share_arg for sh, _ in seen_shares_out):
+            continue
+        mtime = _mtime_or_zero(mp)
+        iso = time.strftime("%Y-%m-%dT%H:%M:%S", time.localtime(mtime)) if mtime > 0 else ""
+        rows.append({
+            "share": share_arg,
+            "label": label or share_arg or stem,
+            "state": "manifest",
+            "category": "active",
+            "done_files": 0,
+            "total_files": m_cnt,
+            "total_bytes": m_bytes,
+            "failed_count": 0,
+            "updated_at": iso,
+            "out": "",
+            "_sort_ts": iso,
+            "_mtime": mtime,
+            "_search": f"{label}\n{share_arg}\n" + "\n".join(m_names[:200]).lower(),
+        })
+
+    rows.sort(key=lambda r: (1 if r["category"] == "active" else 0, r["_sort_ts"], r["_mtime"], r["share"]), reverse=True)
+    return rows
+
+
+def _build_downloaded_name_index(store=None) -> dict[str, str]:
+    manifests = list(runtime.HOME.glob("manifest_*.json")) if runtime.HOME.is_dir() else []
+    latest_m = max((_mtime_or_zero_ns(p) for p in manifests), default=0)
+    sess_sig = 0
+    if store is not None:
+        try:
+            sess_sig = len(store.session_revs())
+        except Exception:
+            sess_sig = 0
+    sig = (len(manifests), latest_m, sess_sig)
+    global _DL_NAME_CACHE
+    with _DL_NAME_CACHE_LOCK:
+        if _DL_NAME_CACHE[0] == sig and _DL_NAME_CACHE[1]:
+            return _DL_NAME_CACHE[1]
+    mapping: dict[str, str] = {}
+    for mp in manifests:
+        try:
+            m = runtime.read_json(mp)
+        except (OSError, ValueError):
+            continue
+        if not isinstance(m, dict):
+            continue
+        for f in m.get("files") or []:
+            if not isinstance(f, dict):
+                continue
+            fid = str(f.get("id") or "").strip()
+            nm = str(f.get("name") or "").strip()
+            if fid and nm and fid not in mapping:
+                mapping[fid] = nm
+    if store is not None:
+        try:
+            for meta in store.list_sessions():
+                skey = str(meta.get("key") or "")
+                if not skey:
+                    continue
+                sess = store.load_session(skey)
+                tree = sess.get("tree") if isinstance(sess, dict) else None
+                if not isinstance(tree, dict):
+                    continue
+                stack = [tree]
+                while stack:
+                    node = stack.pop()
+                    for f in node.get("files") or []:
+                        if not isinstance(f, dict):
+                            continue
+                        fid = str(f.get("id") or "").strip()
+                        nm = str(f.get("name") or "").strip()
+                        if fid and nm and fid not in mapping:
+                            mapping[fid] = nm
+                    for sub in node.get("folders") or []:
+                        if isinstance(sub, dict):
+                            stack.append(sub)
+        except Exception:
+            pass
+    with _DL_NAME_CACHE_LOCK:
+        _DL_NAME_CACHE = (sig, mapping)
+    return mapping
+
+
+def _mtime_or_zero_ns(path: Path) -> int:
+    try:
+        return int(path.stat().st_mtime_ns)
+    except OSError:
+        return 0
+
+
+def query_history(
+    *,
+    store=None,
+    tab: str = "tasks",
+    query: str = "",
+    status_filter: str = "all",
+    offset: int = 0,
+    limit: int = 50,
+) -> dict:
+    """Query full enqueue/task history or downloaded.json file history with search & pagination."""
+    t = "files" if str(tab or "").strip().lower() == "files" else "tasks"
+    q = str(query or "").strip().lower()
+    sf = str(status_filter or "all").strip().lower()
+    off = max(0, int(offset or 0))
+    lim = max(1, min(200, int(limit or 50)))
+
+    if t == "files":
+        by_id = runtime.load_downloaded()
+        names = _build_downloaded_name_index(store)
+        all_rows: list[dict] = []
+        for fid, row in by_id.items():
+            if not isinstance(row, dict):
+                continue
+            sid = str(row.get("share_id") or "").strip()
+            sz = int(row.get("size") or 0)
+            dl_at = str(row.get("downloaded_at") or "").strip()
+            nm = names.get(str(fid), "")
+            if q:
+                blob = f"{nm}\n{sid}\n{fid}".lower()
+                if q not in blob:
+                    continue
+            all_rows.append({
+                "id": str(fid),
+                "name": nm or str(fid),
+                "share_id": sid,
+                "size": sz,
+                "downloaded_at": dl_at,
+            })
+        all_rows.sort(key=lambda r: (r["downloaded_at"], r["id"]), reverse=True)
+        total = len(all_rows)
+        total_bytes = sum(r["size"] for r in all_rows)
+        page = all_rows[off: off + lim]
+        return {
+            "tab": "files",
+            "total": total,
+            "total_bytes": total_bytes,
+            "offset": off,
+            "limit": lim,
+            "has_more": off + len(page) < total,
+            "items": page,
+        }
+
+    raw_tasks = _build_history_tasks()
+    counts = {"all": len(raw_tasks), "done": 0, "failed": 0, "active": 0}
+    for r in raw_tasks:
+        counts[r["category"]] = counts.get(r["category"], 0) + 1
+    filtered: list[dict] = []
+    for r in raw_tasks:
+        if sf in ("done", "failed", "active") and r["category"] != sf:
+            continue
+        if q and q not in r["_search"]:
+            continue
+        filtered.append(r)
+    total = len(filtered)
+    total_bytes = sum(int(r.get("total_bytes") or 0) for r in filtered)
+    page_raw = filtered[off: off + lim]
+    page = [{k: v for k, v in r.items() if not k.startswith("_")} for r in page_raw]
+    return {
+        "tab": "tasks",
+        "total": total,
+        "total_bytes": total_bytes,
+        "counts": counts,
+        "offset": off,
+        "limit": lim,
+        "has_more": off + len(page) < total,
+        "items": page,
+    }

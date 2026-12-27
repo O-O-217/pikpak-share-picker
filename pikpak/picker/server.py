@@ -1028,6 +1028,25 @@ def _make_handler(
                     snap["downloaded_rev"] = _downloaded_rev()
                     self._send_json_etag(snap, strip_server_time=True)
                     return
+                if path == "/api/history":
+                    qs = parse_qs(parsed.query)
+                    tab = (qs.get("tab") or ["tasks"])[0].strip().lower()
+                    q = (qs.get("q") or [""])[0]
+                    status_filter = (qs.get("status") or ["all"])[0].strip().lower()
+                    try:
+                        offset = int((qs.get("offset") or ["0"])[0])
+                        limit = int((qs.get("limit") or ["50"])[0])
+                    except ValueError:
+                        offset, limit = 0, 50
+                    self._send_json(HTTPStatus.OK, queue_bridge.query_history(
+                        store=store,
+                        tab=tab,
+                        query=q,
+                        status_filter=status_filter,
+                        offset=offset,
+                        limit=limit,
+                    ))
+                    return
                 if path == "/api/downloader":
                     self._send_json(HTTPStatus.OK, queue_bridge.downloader_status())
                     return

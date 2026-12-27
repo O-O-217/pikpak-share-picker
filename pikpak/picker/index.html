@@ -844,6 +844,7 @@
       <div class="more-wrap" id="moreWrap">
         <button type="button" id="moreBtn" aria-haspopup="menu" aria-expanded="false" title="重扫、导入删选记录、全部还原、移除缓存等低频操作">更多 ▾</button>
         <div class="more-menu" id="moreMenu" role="menu" hidden>
+          <button type="button" role="menuitem" id="moreHistoryBtn" title="查看全部历史入队任务与已下载文件">📜 完整历史记录</button>
           <button type="button" role="menuitem" id="rescanBtn" title="重新从 PikPak 拉取最新目录（保留已删标记）">↻ 重扫当前分享</button>
           <button type="button" role="menuitem" id="moreImportRecordsBtn" title="导入删选记录 JSON 并合并到当前分享（可撤销）">⬆ 导入删选记录</button>
           <button type="button" role="menuitem" id="restoreAllBtn" disabled title="恢复当前分享里所有已删除项">↩ 全部还原</button>
@@ -1017,7 +1018,10 @@
     <div id="qPreviewBox" aria-live="polite" style="display:none;"></div>
     <div style="display:flex;align-items:center;justify-content:space-between;margin-top:12px;font-size:12px;color:var(--muted);">
       <span>当前队列（按 临期优先(≤24h) → 插队 → 到期最早 → 剩余最小 → 过期沉底 自动排序）</span>
-      <button type="button" class="ghost" id="qRefreshBtn" style="font-size:11px;">↻ 刷新</button>
+      <div style="display:flex;gap:4px;align-items:center;">
+        <button type="button" class="ghost" id="openHistoryBtn" style="font-size:11px;" title="搜索翻页查看完整历史入队与已下载文件">📜 完整历史</button>
+        <button type="button" class="ghost" id="qRefreshBtn" style="font-size:11px;">↻ 刷新</button>
+      </div>
     </div>
     <div class="q-list" id="qList"></div>
     <details id="qRecentDetails" style="margin-top:10px;display:none;">
@@ -1228,6 +1232,35 @@
     <div class="modal-foot">
       <button type="button" id="dedupCancelBtn">取消</button>
       <button type="button" class="danger" id="dedupApplyBtn" disabled>标删选中项</button>
+    </div>
+  </div>
+</div>
+
+<div class="modal-bg" id="historyModal" style="z-index:91;">
+  <div class="modal" role="dialog" aria-modal="true" aria-labelledby="historyTitle" style="max-width:740px;">
+    <h3 id="historyTitle">历史入队与已下载记录</h3>
+    <div style="display:flex;gap:8px;flex-wrap:wrap;align-items:center;margin-bottom:8px;">
+      <div class="seg" id="historyTabSeg">
+        <button type="button" data-htab="tasks" class="active">任务记录</button>
+        <button type="button" data-htab="files">已下文件</button>
+      </div>
+      <select id="historyStatusSel" aria-label="筛选任务状态" style="height:28px;padding:3px 7px;font-size:12px;">
+        <option value="all">全部状态</option>
+        <option value="active">在跑 / 排队</option>
+        <option value="done">已完成</option>
+        <option value="failed">未完成 / 异常</option>
+      </select>
+      <input id="historySearchInput" type="search" style="flex:1;min-width:180px;height:28px;padding:4px 8px;font-size:12px;" placeholder="搜索任务名、文件名或分享 ID..." />
+    </div>
+    <div id="historySummary" style="font-size:12px;color:var(--muted);margin-bottom:6px;font-variant-numeric:tabular-nums;">加载中…</div>
+    <div class="q-list" id="historyList" style="max-height:min(52vh,440px);"></div>
+    <div class="modal-foot" style="justify-content:space-between;align-items:center;">
+      <div style="display:flex;gap:6px;align-items:center;">
+        <button type="button" id="historyPrevBtn" disabled>← 上一页</button>
+        <span id="historyPageInfo" style="font-size:12px;color:var(--muted);font-variant-numeric:tabular-nums;"></span>
+        <button type="button" id="historyNextBtn" disabled>下一页 →</button>
+      </div>
+      <button type="button" class="primary" id="closeHistoryModalBtn">关闭</button>
     </div>
   </div>
 </div>
@@ -4982,6 +5015,14 @@
       else if (e.key === "Delete") { e.preventDefault(); deleteCurrentLightboxImage(); }
       return;
     }
+    if ($("fallbackModal").classList.contains("open")) {
+      if (e.key === "Escape") { e.preventDefault(); $("fallbackModal").classList.remove("open"); }
+      return;
+    }
+    if ($("historyModal").classList.contains("open")) {
+      if (e.key === "Escape") { e.preventDefault(); $("historyModal").classList.remove("open"); }
+      return;
+    }
     if ($("queueModal").classList.contains("open")) {
       if (e.key === "Escape") { e.preventDefault(); $("queueModal").classList.remove("open"); }
       return;
@@ -6788,6 +6829,151 @@
   setInterval(() => {
     if (document.visibilityState === "visible" && !$("scanBtn").disabled) refreshPendingScans();
   }, 15000);
+
+  // Full searchable & paginated history modal
+  const HISTORY_PAGE_SIZE = 50;
+  let historyTab = "tasks";
+  let historyOffset = 0;
+  let historyTotal = 0;
+  let historySearchTimer = null;
+  let historyReqSeq = 0;
+
+  function historyStateBadge(st) {
+    if (st === "done") return `<span class="cat-badge done">完成</span>`;
+    if (st === "queued") return `<span class="cat-badge queued">排队</span>`;
+    if (st === "manifest") return `<span class="cat-badge">清单</span>`;
+    if (st === "downloading" || st === "restoring" || st === "cleaning" || st === "running") {
+      return `<span class="cat-badge video">${escHtml(QUEUE_STATE_LABELS[st] || "在跑")}</span>`;
+    }
+    if (st === "daily_limit_wait" || st === "cooling_down" || st === "yielded") {
+      return `<span class="cat-badge folder">${escHtml(QUEUE_STATE_LABELS[st] || st)}</span>`;
+    }
+    if (st === "done_with_failures") return `<span class="cat-badge deleted">部分失败</span>`;
+    if (st === "expired") return `<span class="cat-badge deleted">已过期</span>`;
+    return `<span class="cat-badge deleted">${escHtml(QUEUE_STATE_LABELS[st] || st || "异常")}</span>`;
+  }
+
+  async function loadHistoryPage(resetOffset = false) {
+    if (resetOffset) historyOffset = 0;
+    const seq = ++historyReqSeq;
+    const q = $("historySearchInput").value.trim();
+    const stFilter = $("historyStatusSel").value || "all";
+    $("historyStatusSel").style.display = historyTab === "tasks" ? "" : "none";
+    $("historySummary").textContent = "加载中…";
+    try {
+      const qs = new URLSearchParams({
+        tab: historyTab,
+        q,
+        status: stFilter,
+        offset: String(historyOffset),
+        limit: String(HISTORY_PAGE_SIZE),
+      });
+      const res = await api(`/api/history?${qs.toString()}`);
+      if (seq !== historyReqSeq) return;
+      historyTotal = Number(res.total || 0);
+      const items = Array.isArray(res.items) ? res.items : [];
+      const sumBytes = Number(res.total_bytes || 0);
+      if (historyTab === "tasks" && res.counts) {
+        const c = res.counts;
+        $("historySummary").textContent = `共 ${historyTotal} 条（全部 ${c.all} · 在跑/排队 ${c.active} · 完成 ${c.done} · 异常 ${c.failed}）· 约 ${fmtSize(sumBytes)}`;
+      } else {
+        $("historySummary").textContent = `共 ${historyTotal} 个文件 · 累计 ${fmtSize(sumBytes)}`;
+      }
+      const list = $("historyList");
+      if (!items.length) {
+        list.innerHTML = `<div style="color:var(--muted);font-size:12px;padding:12px 4px;">没有匹配的记录</div>`;
+      } else if (historyTab === "tasks") {
+        list.innerHTML = items.map((it) => {
+          const ts = it.updated_at ? escHtml(String(it.updated_at).replace("T", " ").slice(0, 16)) : "";
+          const meta = `${Number(it.done_files || 0)}/${Number(it.total_files || 0)} · ${fmtSize(it.total_bytes || 0)}${it.failed_count ? ` · 失败 ${it.failed_count}` : ""}${ts ? ` · ${ts}` : ""}`;
+          const copyBtn = it.share ? `<button type="button" class="mini-btn" data-q-copy="${escHtml(it.share)}" title="复制分享链接">复制</button>` : "";
+          const fbBtn = it.share ? `<button type="button" class="mini-btn" data-q-fallback="${escHtml(it.share)}" data-q-out="${escHtml(it.out || "")}" title="查找其他分享中的备用副本（含回收区），或复制清单文件名">🔎 找副本</button>` : "";
+          return `
+            <div class="q-row">
+              <div class="q-row-head">
+                <span class="q-row-name" title="${escHtml(it.share || it.label)}">${historyStateBadge(it.state)}${escHtml(it.label || it.share)}</span>
+              </div>
+              <div class="q-row-foot">
+                <span class="q-row-meta">${meta}</span>
+                <div class="q-row-actions">${fbBtn}${copyBtn}</div>
+              </div>
+            </div>`;
+        }).join("");
+      } else {
+        list.innerHTML = items.map((it) => {
+          const ts = it.downloaded_at ? escHtml(String(it.downloaded_at).replace("T", " ").slice(0, 16)) : "";
+          const meta = `${fmtSize(it.size || 0)}${it.share_id ? ` · ${escHtml(it.share_id)}` : ""}${ts ? ` · ${ts}` : ""}`;
+          const copyLink = it.share_id ? `<button type="button" class="mini-btn" data-q-copy="${escHtml(it.share_id)}" title="复制来源分享链接">链接</button>` : "";
+          const copyId = `<button type="button" class="mini-btn" data-h-copy-id="${escHtml(it.id)}" title="复制文件 ID">ID</button>`;
+          return `
+            <div class="q-row">
+              <div class="q-row-head">
+                <span class="q-row-name" title="${escHtml(it.name || it.id)}">${escHtml(it.name || it.id)}</span>
+              </div>
+              <div class="q-row-foot">
+                <span class="q-row-meta">${meta}</span>
+                <div class="q-row-actions">${copyLink}${copyId}</div>
+              </div>
+            </div>`;
+        }).join("");
+      }
+      const totalPages = Math.max(1, Math.ceil(historyTotal / HISTORY_PAGE_SIZE));
+      const curPage = Math.min(totalPages, Math.floor(historyOffset / HISTORY_PAGE_SIZE) + 1);
+      $("historyPageInfo").textContent = `${curPage} / ${totalPages}`;
+      $("historyPrevBtn").disabled = historyOffset <= 0;
+      $("historyNextBtn").disabled = !res.has_more;
+    } catch (e) {
+      if (seq !== historyReqSeq) return;
+      $("historySummary").textContent = `加载历史失败：${e.message}`;
+    }
+  }
+
+  function openHistoryModal(tab = "tasks") {
+    historyTab = tab === "files" ? "files" : "tasks";
+    for (const b of $("historyTabSeg").querySelectorAll("button")) {
+      b.classList.toggle("active", b.dataset.htab === historyTab);
+    }
+    $("historyModal").classList.add("open");
+    loadHistoryPage(true);
+  }
+
+  $("openHistoryBtn").addEventListener("click", () => openHistoryModal("tasks"));
+  $("moreHistoryBtn").addEventListener("click", () => openHistoryModal("tasks"));
+  $("closeHistoryModalBtn").addEventListener("click", () => $("historyModal").classList.remove("open"));
+  $("historyModal").addEventListener("click", (e) => {
+    if (e.target === $("historyModal")) $("historyModal").classList.remove("open");
+  });
+  $("historyTabSeg").addEventListener("click", (e) => {
+    const btn = e.target.closest("[data-htab]");
+    if (!btn || btn.dataset.htab === historyTab) return;
+    historyTab = btn.dataset.htab;
+    for (const b of $("historyTabSeg").querySelectorAll("button")) {
+      b.classList.toggle("active", b.dataset.htab === historyTab);
+    }
+    loadHistoryPage(true);
+  });
+  $("historyStatusSel").addEventListener("change", () => loadHistoryPage(true));
+  $("historySearchInput").addEventListener("input", () => {
+    clearTimeout(historySearchTimer);
+    historySearchTimer = setTimeout(() => loadHistoryPage(true), 220);
+  });
+  $("historyPrevBtn").addEventListener("click", () => {
+    historyOffset = Math.max(0, historyOffset - HISTORY_PAGE_SIZE);
+    loadHistoryPage(false);
+  });
+  $("historyNextBtn").addEventListener("click", () => {
+    historyOffset += HISTORY_PAGE_SIZE;
+    loadHistoryPage(false);
+  });
+  $("historyList").addEventListener("click", async (e) => {
+    const idBtn = e.target.closest("[data-h-copy-id]");
+    if (idBtn) {
+      const ok = await copyText(idBtn.dataset.hCopyId);
+      showToast(ok ? "已复制文件 ID" : "复制失败，请手动选中");
+      return;
+    }
+    await onQueueListClick(e);
+  });
 
   (async () => {
     let saved;

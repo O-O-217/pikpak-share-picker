@@ -2015,6 +2015,58 @@ class PickerOfflineTests(unittest.TestCase):
             self.assertEqual(mock_get.call_args.kwargs["headers"].get("Range"), "bytes=0-3")
             self.assertTrue(fake_up.closed)
 
+    def test_history_api_tasks_and_downloaded_files_search_pagination(self):
+        runtime.HOME.mkdir(parents=True, exist_ok=True)
+        runtime.atomic_json(runtime.HOME / "manifest_s1.json", {
+            "share_id": "SH_ONE",
+            "files": [{"id": "f1", "name": "alpha-clip.mp4", "size": 100, "rel_parts": ["FolderOne", "alpha-clip.mp4"]}],
+        })
+        runtime.atomic_json(runtime.HOME / "status_s1.json", {
+            "state": "done", "done_files": 1, "total_files": 1, "total_bytes": 100,
+            "updated_at": "2026-12-27T01:00:00",
+        })
+        runtime.atomic_json(runtime.HOME / "manifest_s2.json", {
+            "share_id": "SH_TWO",
+            "files": [{"id": "f2", "name": "beta-part.mp4", "size": 250, "rel_parts": ["FolderTwo", "beta-part.mp4"]}],
+        })
+        runtime.atomic_json(runtime.HOME / "status_s2.json", {
+            "state": "done_with_failures", "done_files": 0, "total_files": 1, "total_bytes": 250,
+            "failed_count": 1, "updated_at": "2026-12-27T02:00:00",
+        })
+        runtime.atomic_json(runtime.downloaded_path(), {
+            "version": 2,
+            "by_id": {
+                "f1": {"size": 100, "share_id": "SH_ONE", "downloaded_at": "2026-12-27T01:00:00"},
+                "f2": {"size": 250, "share_id": "SH_TWO", "downloaded_at": "2026-12-27T02:00:00"},
+            },
+            "by_hash": {},
+        })
+
+        httpd = server.create_server(port=0, store=self.store, client_factory=FakeShareClient)
+        port = httpd.server_address[1]
+        threading.Thread(target=httpd.serve_forever, daemon=True).start()
+        self.addCleanup(httpd.server_close)
+        self.addCleanup(httpd.shutdown)
+
+        with urlopen(f"http://127.0.0.1:{port}/api/history?tab=tasks&limit=1&offset=0", timeout=5) as r:
+            t_page = json.loads(r.read().decode("utf-8"))
+        self.assertEqual(t_page["total"], 2)
+        self.assertTrue(t_page["has_more"])
+        self.assertEqual(t_page["counts"]["done"], 1)
+        self.assertEqual(t_page["counts"]["failed"], 1)
+        self.assertEqual(t_page["items"][0]["label"], "FolderTwo")
+
+        with urlopen(f"http://127.0.0.1:{port}/api/history?tab=tasks&status=done&q=alpha", timeout=5) as r:
+            t_filt = json.loads(r.read().decode("utf-8"))
+        self.assertEqual(t_filt["total"], 1)
+        self.assertEqual(t_filt["items"][0]["share"], "SH_ONE")
+
+        with urlopen(f"http://127.0.0.1:{port}/api/history?tab=files&q=beta", timeout=5) as r:
+            f_res = json.loads(r.read().decode("utf-8"))
+        self.assertEqual(f_res["total"], 1)
+        self.assertEqual(f_res["items"][0]["name"], "beta-part.mp4")
+        self.assertEqual(f_res["items"][0]["share_id"], "SH_TWO")
+
 
 if __name__ == "__main__":
     unittest.main()
